@@ -6,7 +6,6 @@ export interface UpscaleProgress {
 }
 
 export interface UpscaleResult {
-  dataUrl: string;
   blob: Blob;
   width: number;
   height: number;
@@ -603,15 +602,17 @@ export async function runAiUpscale(
   // 3. Encode final output image
   onProgress?.({ percent: 98, stage: "Meng-encode output Full HD / 4K..." });
 
-  const finalDataUrl = processedCanvas.toDataURL("image/png");
-  const finalBlob = await new Promise<Blob>((resolve) => {
-    processedCanvas.toBlob((b) => resolve(b || new Blob()), "image/png", 1.0);
+  const finalBlob = await new Promise<Blob>((resolve, reject) => {
+    processedCanvas.toBlob(
+      (blob) => blob ? resolve(blob) : reject(new Error("Gagal membuat file hasil PNG")),
+      "image/png",
+      1.0
+    );
   });
 
   onProgress?.({ percent: 100, stage: "Selesai!" });
 
   return {
-    dataUrl: finalDataUrl,
     blob: finalBlob,
     width: processedCanvas.width,
     height: processedCanvas.height,
