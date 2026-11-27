@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   Sparkles,
   Upload,
@@ -55,6 +55,15 @@ export default function UpscalePage() {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const beforeObjectUrlRef = useRef<string | null>(null);
+  const resultObjectUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (beforeObjectUrlRef.current) URL.revokeObjectURL(beforeObjectUrlRef.current);
+      if (resultObjectUrlRef.current) URL.revokeObjectURL(resultObjectUrlRef.current);
+    };
+  }, []);
 
   const modelOptions = [
     {
@@ -90,22 +99,23 @@ export default function UpscalePage() {
     setDownloadUrl(null);
     setResultMeta(null);
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      setBeforeImg(dataUrl);
-      setAfterImg(dataUrl);
+    if (beforeObjectUrlRef.current) URL.revokeObjectURL(beforeObjectUrlRef.current);
+    if (resultObjectUrlRef.current) URL.revokeObjectURL(resultObjectUrlRef.current);
+    resultObjectUrlRef.current = null;
 
-      const img = new Image();
-      img.src = dataUrl;
-      img.onload = () => {
-        if (img.naturalWidth && img.naturalHeight) {
-          setOrigDimensions({ width: img.naturalWidth, height: img.naturalHeight });
-          setCurrentAspectRatio(img.naturalWidth / img.naturalHeight);
-        }
-      };
+    const objectUrl = URL.createObjectURL(file);
+    beforeObjectUrlRef.current = objectUrl;
+    setBeforeImg(objectUrl);
+    setAfterImg(objectUrl);
+
+    const img = new Image();
+    img.src = objectUrl;
+    img.onload = () => {
+      if (img.naturalWidth && img.naturalHeight) {
+        setOrigDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+        setCurrentAspectRatio(img.naturalWidth / img.naturalHeight);
+      }
     };
-    reader.readAsDataURL(file);
   };
 
   const handleCustomUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -114,6 +124,10 @@ export default function UpscalePage() {
   };
 
   const handleResetImage = () => {
+    if (beforeObjectUrlRef.current) URL.revokeObjectURL(beforeObjectUrlRef.current);
+    if (resultObjectUrlRef.current) URL.revokeObjectURL(resultObjectUrlRef.current);
+    beforeObjectUrlRef.current = null;
+    resultObjectUrlRef.current = null;
     setBeforeImg(null);
     setAfterImg(null);
     setImageName(null);
@@ -139,8 +153,11 @@ export default function UpscalePage() {
 
     try {
       const res = await runAiUpscale(beforeImg, targetScale, targetModel, (p) => setProgress(p));
-      setAfterImg(res.dataUrl);
-      setDownloadUrl(res.dataUrl);
+      if (resultObjectUrlRef.current) URL.revokeObjectURL(resultObjectUrlRef.current);
+      const resultUrl = URL.createObjectURL(res.blob);
+      resultObjectUrlRef.current = resultUrl;
+      setAfterImg(resultUrl);
+      setDownloadUrl(resultUrl);
       setResultMeta({
         width: res.width,
         height: res.height,
