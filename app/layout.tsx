@@ -20,7 +20,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Grainox — Universal Web Toolkit",
+  title: "Grainox - Universal Web Toolkit",
   description: "AI Image Upscaler, Social Media Downloader, Universal File Converter, and Client-Side PDF Tools. Fast, client-side first, no signup required.",
   manifest: "/manifest.json",
   appleWebApp: {
