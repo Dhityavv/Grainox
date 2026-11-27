@@ -43,7 +43,7 @@ async function getOrt(): Promise<any> {
     }
 
     const script = document.createElement("script");
-    script.src = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js";
+    script.src = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.all.min.js";
     script.dataset.grainoxOrt = "true";
     script.async = true;
     script.onload = () => {
@@ -134,6 +134,17 @@ async function getInferenceSession(
 
   if (cachedSession && cachedModelKey === modelUrl) {
     return { session: cachedSession, ort, backend: (cachedSession as any)._backend || "WASM" };
+  }
+
+  // Release the previous model session before loading another one.
+  if (cachedSession && cachedModelKey !== modelUrl) {
+    try {
+      await cachedSession.release?.();
+    } catch (releaseError) {
+      console.warn("Could not release previous ONNX session:", releaseError);
+    }
+    cachedSession = null;
+    cachedModelKey = "";
   }
 
   const modelBuffer = await fetchModelWithCache(modelUrl, onProgress);
@@ -287,13 +298,12 @@ async function runClientOnnxUpscale(
 
   const isAnime = modelName === "digital-art-4x";
 
-  // Model selection:
-  // On mobile: Real-ESRGAN Compact (realesr-animevideov3.onnx, 2.49MB) is 15x faster than RRDB models
-  // On desktop: Full Real-ESRGAN General x4v3 / Anime 6B
-  const modelUrl = isMobile
-    ? "/models/realesr-animevideov3.onnx"
-    : isAnime
-    ? "/models/realesr-anime-6b.onnx"
+  // Select the model by image type first. Only the anime model may use the compact
+  // anime-video variant on mobile; real photographs must keep the general photo model.
+  const modelUrl = isAnime
+    ? isMobile
+      ? "/models/realesr-animevideov3.onnx"
+      : "/models/realesr-anime-6b.onnx"
     : "/models/realesr-general-x4v3.onnx";
 
   // 1. Initialize Neural Session
@@ -303,10 +313,17 @@ async function runClientOnnxUpscale(
   let origW = img.naturalWidth || img.width;
   let origH = img.naturalHeight || img.height;
 
-  // Maximum input dimension tuned to device performance tier:
-  // - Mobile: 384px max input -> 1536px 4x Ultra HD output (only 2 to 4 tiles, 2-3 seconds total on phones!)
-  // - Desktop: 680px max input -> 2720px 4x QHD output
-  const maxInputDim = isMobile ? 384 : 680;
+  // Use exposed device memory as a conservative capability hint. Browsers that do
+  // not expose deviceMemory receive a safe default rather than being classified by UA.
+  const deviceMemory =
+    typeof navigator !== "undefined"
+      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? (isMobile ? 4 : 8)
+      : 8;
+
+  // Keep a low-memory profile, but avoid unnecessarily shrinking photos on capable devices.
+  const maxInputDim = isMobile
+    ? deviceMemory >= 8 ? 640 : deviceMemory >= 6 ? 512 : 384
+    : deviceMemory >= 8 ? 896 : 680;
   let inputW = origW;
   let inputH = origH;
 
@@ -332,10 +349,11 @@ async function runClientOnnxUpscale(
   destCanvas.height = outH;
   const destCtx = destCanvas.getContext("2d")!;
 
-  // 4. Adaptive Tiling Configuration:
-  // Mobile: tileSize 192, pad 8 -> padded 208 (clean multiple of 16, exactly 2 to 4 tiles)
-  // Desktop: tileSize 240, pad 10 -> padded 260
-  const tileSize = isMobile ? 192 : 240;
+  // 4. Adaptive tiling: larger tiles reduce scheduling overhead on capable devices,
+  // while the low-memory profile retains the conservative tile size.
+  const tileSize = isMobile
+    ? deviceMemory >= 8 ? 256 : deviceMemory >= 6 ? 224 : 192
+    : deviceMemory >= 8 ? 320 : 240;
   const pad = isMobile ? 8 : 10;
 
   let totalTiles = 0;
@@ -468,12 +486,12 @@ async function runClientOnnxUpscale(
     finalCanvas = scale2Canvas;
   }
 
-  const modelLabel = isMobile
-    ? "Real-ESRGAN Compact Mobile Engine"
-    : isAnime
-    ? "Real-ESRGAN Anime 6B (Upscayl)"
+  const modelLabel = isAnime
+    ? isMobile
+      ? "Real-ESRGAN Anime Video v3 (Compact)"
+      : "Real-ESRGAN Anime 6B (Upscayl)"
     : modelName === "remacri-4x"
-    ? "Real-ESRGAN ReMacri"
+    ? "Real-ESRGAN General x4v3 (dedicated ReMacri weights unavailable)"
     : "Real-ESRGAN General x4v3";
 
   return {
@@ -579,7 +597,7 @@ export async function runAiUpscale(
     console.warn("Client ONNX inference failed, using hardware shader fallback:", onnxErr);
     onProgress?.({ percent: 70, stage: "Menerapkan restorasi kontur & gradien..." });
     processedCanvas = runFallbackShaderUpscale(img, scale, isAnime, isMobile);
-    engineMethod = isAnime ? "Grainox Anime Line Refiner" : "Grainox CAS Super-Resolution";
+    engineMethod = "Non-AI Canvas Resize + Sharpen (ONNX fallback)";
   }
 
   // 3. Encode final output image
