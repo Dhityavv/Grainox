@@ -36,6 +36,9 @@ export const metadata: Metadata = {
     shortcut: "/grainox-icon.png",
     apple: "/grainox-icon.png",
   },
+  verification: {
+    google: "xSEyIW2g_dst1vj9LWRqPmp5U4tR3umtrGRgdtfVUu8",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
