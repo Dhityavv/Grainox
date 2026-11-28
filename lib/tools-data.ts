@@ -53,11 +53,11 @@ export const TOOLS_DATA: ToolItem[] = [
   {
     id: "converter",
     name: "Universal File & Data Converter",
-    description: "Kompres foto/PDF, konversi format gambar, video to MP3, data JSON/CSV, dan arsip ZIP.",
+    description: "Konversi gambar (WebP/PNG/JPG/ICO/BMP), vektor SVG, Base64, audio/video WAV & frame, Markdown/HTML, data JSON/CSV/YAML/XML/TSV, dan arsip ZIP.",
     path: "/tools/converter",
     category: "convert",
     icon: "ArrowRightLeft",
-    badge: "Studio Suite",
-    keywords: ["convert", "compress", "kompres foto", "kompres gambar", "compress image", "compress pdf", "png ke webp", "video to mp3", "json to csv", "zip", "konversi"],
+    badge: "8 Converters",
+    keywords: ["convert", "svg to png", "base64", "markdown", "html", "xml", "tsv", "video frame", "png ke webp", "video to wav", "json to csv", "zip", "konversi"],
   },
 ];

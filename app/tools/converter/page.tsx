@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState, useRef } from "react";
+import { useState } from "react";
 import {
   FileImage,
   Video,
@@ -9,21 +9,20 @@ import {
   Database,
   ArrowRightLeft,
   ArrowLeft,
-  Upload,
   Download,
-  Check,
-  CheckCircle2,
   Trash2,
-  Sliders,
   Sparkles,
-  Layers,
   Copy,
   AlertCircle,
   FilePlus,
-  RefreshCw,
+  FileCode2,
+  FileText,
+  Film,
+  Code2,
+  ArrowRight,
+  Wand2,
 } from "lucide-react";
 import CleanLink from "@/components/ui/CleanLink";
-import Button from "@/components/ui/Button";
 import ShimmerButton from "@/components/ui/ShimmerButton";
 import BorderBeam from "@/components/ui/BorderBeam";
 import ToolAnalyticsBar from "@/components/analytics/ToolAnalyticsBar";
@@ -31,11 +30,23 @@ import DropZone from "@/components/ui/DropZone";
 import { recordToolUsage } from "@/lib/stats-service";
 import { useLanguage } from "@/lib/i18n";
 import {
-  compressImage,
-  batchCompressImages,
-  type CompressedImageResult,
-} from "@/lib/image-compressor";
-import { jsonToCsv, csvToJson, jsonToYaml } from "@/lib/data-converter";
+  jsonToCsv,
+  csvToJson,
+  jsonToYaml,
+  jsonToXml,
+  xmlToJson,
+  csvToTsv,
+  tsvToCsv,
+  formatJson,
+} from "@/lib/data-converter";
+import {
+  markdownToHtml,
+  htmlToMarkdown,
+  htmlToPlainText,
+  svgToRaster,
+  fileToBase64,
+  extractVideoFrame,
+} from "@/lib/document-converter";
 import {
   extractAudioFromVideo,
   createZipArchive,
@@ -43,68 +54,81 @@ import {
   type ZipEntryItem,
 } from "@/lib/media-converter";
 
-type CategoryId = "all" | "image" | "audio-video" | "data" | "archive";
+type CategoryId = "all" | "image" | "audio-video" | "document" | "data" | "archive";
 
 type ToolId =
   | "image-converter"
-  | "compress-image"
-  | "video-to-mp3"
+  | "svg-converter"
+  | "base64-studio"
+  | "video-to-audio"
+  | "video-frame"
+  | "markdown-studio"
   | "data-studio"
   | "zip-studio";
 
-interface ConverterPageProps {
-  initialCategory?: CategoryId;
-  initialTool?: ToolId;
-}
-
-export default function ConverterPage({
-  initialCategory = "all",
-  initialTool = "image-converter",
-}: ConverterPageProps) {
+export default function ConverterPage() {
   const { lang } = useLanguage();
   const isEn = lang === "en";
 
-  const [activeCategory, setActiveCategory] = useState<CategoryId>(initialCategory);
-  const [activeTool, setActiveTool] = useState<ToolId | null>(initialTool || null);
+  const [activeCategory, setActiveCategory] = useState<CategoryId>("all");
+  const [activeTool, setActiveTool] = useState<ToolId | null>("image-converter");
   const [searchQuery, setSearchQuery] = useState("");
   const [downloadedSet, setDownloadedSet] = useState<Set<string>>(new Set());
 
-  // Universal Image Converter states
-  const [imgFormat, setImgFormat] = useState<"webp" | "png" | "jpeg" | "ico">("webp");
+  // 1. Universal Image Converter
+  const [imgFormat, setImgFormat] = useState<"webp" | "png" | "jpeg" | "ico" | "bmp">("webp");
   const [imgQuality, setImgQuality] = useState(90);
   const [imageBatch, setImageBatch] = useState<
     { id: string; file: File; preview: string; convertedUrl?: string; convertedSize?: string; status: string }[]
   >([]);
   const [isConvertingImages, setIsConvertingImages] = useState(false);
 
-  // Video to MP3 states
-  const [videoFile, setVideoFile] = useState<File | null>(null);
+  // 2. SVG Vector to Raster
+  const [svgFile, setSvgFile] = useState<File | null>(null);
+  const [svgFormat, setSvgFormat] = useState<"image/png" | "image/webp" | "image/jpeg">("image/png");
+  const [svgScale, setSvgScale] = useState<1 | 2 | 4>(2);
+  const [svgResult, setSvgResult] = useState<{ url: string; width: number; height: number; size: number } | null>(null);
+  const [isConvertingSvg, setIsConvertingSvg] = useState(false);
+
+  // 3. Base64 / Data URI Studio
+  const [base64Output, setBase64Output] = useState("");
+  const [base64Filename, setBase64Filename] = useState("");
+  const [copiedBase64, setCopiedBase64] = useState(false);
+
+  // 4. Video / Audio to WAV Extractor
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [audioResultUrl, setAudioResultUrl] = useState<string | null>(null);
-  const [audioResultBlob, setAudioResultBlob] = useState<Blob | null>(null);
   const [isExtractingAudio, setIsExtractingAudio] = useState(false);
   const [audioProgress, setAudioProgress] = useState(0);
 
-  // Data Studio states
-  const [dataMode, setDataMode] = useState<"json-to-csv" | "csv-to-json" | "json-to-yaml">("json-to-csv");
+  // 5. Video Frame Extractor
+  const [frameVideoFile, setFrameVideoFile] = useState<File | null>(null);
+  const [frameTimestamp, setFrameTimestamp] = useState(1);
+  const [frameFormat, setFrameFormat] = useState<"image/png" | "image/jpeg" | "image/webp">("image/png");
+  const [frameResult, setFrameResult] = useState<{ url: string; width: number; height: number; duration: number } | null>(null);
+  const [isExtractingFrame, setIsExtractingFrame] = useState(false);
+
+  // 6. Document & Markup (Markdown <-> HTML / Plain Text)
+  const [docMode, setDocMode] = useState<"md-to-html" | "html-to-md" | "html-to-txt">("md-to-html");
+  const [docInput, setDocInput] = useState("");
+  const [docOutput, setDocOutput] = useState("");
+  const [docError, setDocError] = useState("");
+  const [copiedDoc, setCopiedDoc] = useState(false);
+
+  // 7. Data Studio
+  const [dataMode, setDataMode] = useState<
+    "json-to-csv" | "csv-to-json" | "json-to-yaml" | "json-to-xml" | "xml-to-json" | "csv-to-tsv" | "tsv-to-csv" | "json-format" | "json-minify"
+  >("json-to-csv");
   const [dataInput, setDataInput] = useState("");
   const [dataOutput, setDataOutput] = useState("");
   const [dataError, setDataError] = useState("");
   const [copiedData, setCopiedData] = useState(false);
 
-  // ZIP Studio states
+  // 8. ZIP Studio
   const [zipFiles, setZipFiles] = useState<File[]>([]);
   const [zipResultUrl, setZipResultUrl] = useState<string | null>(null);
   const [isZipping, setIsZipping] = useState(false);
   const [zipEntries, setZipEntries] = useState<ZipEntryItem[]>([]);
-
-  // Image Compression states
-  const [compressImgFiles, setCompressImgFiles] = useState<File[]>([]);
-  const [compressImgQuality, setCompressImgQuality] = useState(75);
-  const [compressImgScale, setCompressImgScale] = useState(1.0);
-  const [compressImgFormat, setCompressImgFormat] = useState<"auto" | "image/webp" | "image/jpeg" | "image/png">("auto");
-  const [compressImgResults, setCompressImgResults] = useState<CompressedImageResult[]>([]);
-  const [isCompressingImg, setIsCompressingImg] = useState(false);
-  const [compressImgProgress, setCompressImgProgress] = useState<{ current: number; total: number } | null>(null);
 
   const formatBytes = (bytes: number): string => {
     if (bytes === 0) return "0 B";
@@ -115,11 +139,12 @@ export default function ConverterPage({
   };
 
   const categories: { id: CategoryId; label: string; icon: any }[] = [
-    { id: "all", label: isEn ? "All Tools" : "Semua Tools", icon: Sparkles },
-    { id: "image", label: isEn ? "Image Studio" : "Studio Gambar", icon: FileImage },
+    { id: "all", label: isEn ? "All Converters" : "Semua Converter", icon: Sparkles },
+    { id: "image", label: isEn ? "Image & Vector" : "Gambar & Vektor", icon: FileImage },
     { id: "audio-video", label: "Audio & Video", icon: Video },
-    { id: "data", label: isEn ? "Data & Documents" : "Data & Dokumen", icon: Database },
-    { id: "archive", label: isEn ? "ZIP Archive" : "Arsip ZIP", icon: Archive },
+    { id: "document", label: isEn ? "Document & Markup" : "Dokumen & Markup", icon: FileText },
+    { id: "data", label: isEn ? "Data & Code" : "Data & Kode", icon: Database },
+    { id: "archive", label: isEn ? "Archive" : "Arsip ZIP", icon: Archive },
   ];
 
   const toolsList: {
@@ -134,44 +159,77 @@ export default function ConverterPage({
     {
       id: "image-converter",
       category: "image",
-      name: isEn ? "Universal Image Converter" : "Konverter Gambar Universal",
-      badge: "WebP / PNG / JPG / ICO",
+      name: isEn ? "Image Format Converter" : "Konverter Format Gambar",
+      badge: "WebP / PNG / JPG / ICO / BMP",
       desc: isEn
-        ? "Batch convert images into WebP, PNG, JPG, or ICO with lossless/lossy compression."
-        : "Konversi gambar batch ke WebP, PNG, JPG, atau ICO dengan kompresi kualitas tinggi.",
+        ? "Batch convert images between WebP, PNG, JPG, ICO, and BMP with quality control."
+        : "Konversi gambar batch ke WebP, PNG, JPG, ICO, atau BMP langsung di browser.",
       icon: ArrowRightLeft,
       accent: "text-amber-400 bg-amber-500/10 border-amber-500/25",
     },
     {
-      id: "compress-image",
+      id: "svg-converter",
       category: "image",
-      name: isEn ? "Smart Photo/Image Compressor" : "Kompres Foto / Gambar",
-      badge: isEn ? "Save Up to 90%" : "Hemat s/d 90%",
+      name: isEn ? "SVG Vector to PNG / WebP / JPG" : "SVG Vektor ke PNG / WebP / JPG",
+      badge: "1x / 2x / 4x HiDPI",
       desc: isEn
-        ? "Compress JPG, PNG, and WebP images with custom quality sliders and instant file size estimation."
-        : "Kompres foto JPG, PNG, atau WebP dengan slider kualitas dan pratinjau ukuran file instan.",
-      icon: Sliders,
+        ? "Rasterize scalable SVG vector graphics into crisp high-DPI PNG, WebP, or JPG."
+        : "Render file vektor SVG menjadi gambar PNG, WebP, atau JPG beresolusi tinggi.",
+      icon: FileCode2,
+      accent: "text-sky-400 bg-sky-500/10 border-sky-500/25",
+    },
+    {
+      id: "base64-studio",
+      category: "image",
+      name: isEn ? "File & Image to Base64" : "File & Gambar ke Base64",
+      badge: "Data URI",
+      desc: isEn
+        ? "Encode images, icons, or small assets into ready-to-use Base64 Data URIs."
+        : "Ubah gambar atau aset menjadi string Base64 Data URI untuk HTML/CSS.",
+      icon: Code2,
       accent: "text-emerald-400 bg-emerald-500/10 border-emerald-500/25",
     },
     {
-      id: "video-to-mp3",
+      id: "video-to-audio",
       category: "audio-video",
-      name: isEn ? "Video to MP3 / Audio Extractor" : "Video ke MP3 / Audio",
-      badge: isEn ? "Lossless Audio" : "Audio Jernih",
+      name: isEn ? "Video / Audio to WAV" : "Video / Audio ke WAV",
+      badge: "Lossless WAV",
       desc: isEn
-        ? "Extract clear MP3 or WAV audio tracks directly from MP4 and WebM video files."
-        : "Ekstrak suara atau audio musik dari file video (MP4/WebM) langsung di browser.",
+        ? "Extract audio from MP4/WebM/MOV videos or convert MP3/OGG/FLAC into lossless WAV."
+        : "Ekstrak audio dari video MP4/WebM atau konversi MP3/OGG/FLAC ke WAV.",
       icon: Music,
       accent: "text-purple-400 bg-purple-500/10 border-purple-500/25",
     },
     {
+      id: "video-frame",
+      category: "audio-video",
+      name: isEn ? "Video Frame Extractor" : "Ekstraktor Frame Video",
+      badge: "MP4 / WebM → PNG/JPG",
+      desc: isEn
+        ? "Capture full-resolution still frames or thumbnails from any video timestamp."
+        : "Ambil tangkapan frame resolusi penuh dari video pada detik tertentu.",
+      icon: Film,
+      accent: "text-pink-400 bg-pink-500/10 border-pink-500/25",
+    },
+    {
+      id: "markdown-studio",
+      category: "document",
+      name: isEn ? "Markdown ↔ HTML / Text" : "Markdown ↔ HTML / Teks",
+      badge: "MD / HTML / TXT",
+      desc: isEn
+        ? "Convert Markdown to clean HTML, HTML back to Markdown, or strip HTML to plain text."
+        : "Konversi Markdown ke HTML, HTML ke Markdown, atau bersihkan tag HTML ke teks polos.",
+      icon: FileText,
+      accent: "text-cyan-400 bg-cyan-500/10 border-cyan-500/25",
+    },
+    {
       id: "data-studio",
       category: "data",
-      name: isEn ? "Data Studio Converter" : "Studio Konversi Data",
-      badge: "JSON / CSV / YAML",
+      name: isEn ? "Data Format Converter" : "Konverter Data Terstruktur",
+      badge: "JSON / CSV / YAML / XML / TSV",
       desc: isEn
-        ? "Instant bidirectional transformation between JSON structured data, CSV tables, and YAML."
-        : "Transformasi data instan antara format JSON, CSV tabel, dan format YAML.",
+        ? "Bidirectional conversion between JSON, CSV, TSV, YAML, and XML plus JSON formatter."
+        : "Konversi dua arah antara JSON, CSV, TSV, YAML, dan XML beserta formatter JSON.",
       icon: Database,
       accent: "text-indigo-400 bg-indigo-500/10 border-indigo-500/25",
     },
@@ -181,13 +239,12 @@ export default function ConverterPage({
       name: isEn ? "ZIP Archive Studio" : "Studio Arsip ZIP",
       badge: "ZIP / Unzip",
       desc: isEn
-        ? "Compress multiple files into a clean ZIP archive or inspect and extract ZIP files on-device."
-        : "Kompres beberapa file menjadi arsip ZIP atau ekstrak isi file ZIP tanpa server.",
+        ? "Bundle multiple files into a ZIP archive or inspect and extract ZIP contents locally."
+        : "Gabungkan beberapa file ke arsip ZIP atau periksa isi file ZIP tanpa server.",
       icon: Archive,
       accent: "text-orange-400 bg-orange-500/10 border-orange-500/25",
     },
   ];
-
 
   const filteredTools = toolsList.filter((tool) => {
     const matchesCategory = activeCategory === "all" || tool.category === activeCategory;
@@ -210,11 +267,10 @@ export default function ConverterPage({
     recordToolUsage("convert");
   };
 
-  // --- Handlers for Universal Image Converter ---
+  // --- Handlers ---
   const handleConvertImages = async () => {
     if (imageBatch.length === 0) return;
     setIsConvertingImages(true);
-
     const updated = [...imageBatch];
     for (let i = 0; i < updated.length; i++) {
       const item = updated[i];
@@ -224,11 +280,14 @@ export default function ConverterPage({
         await new Promise((resolve) => {
           img.onload = resolve;
         });
-
         const canvas = document.createElement("canvas");
         canvas.width = img.naturalWidth || img.width;
         canvas.height = img.naturalHeight || img.height;
         const ctx = canvas.getContext("2d")!;
+        if (imgFormat === "jpeg" || imgFormat === "bmp") {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
         ctx.drawImage(img, 0, 0);
 
         const mime =
@@ -238,54 +297,124 @@ export default function ConverterPage({
             ? "image/jpeg"
             : imgFormat === "ico"
             ? "image/x-icon"
+            : imgFormat === "bmp"
+            ? "image/bmp"
             : "image/webp";
 
         const blob = await new Promise<Blob>((resolve) => {
           canvas.toBlob((b) => resolve(b || new Blob()), mime, imgQuality / 100);
         });
+        canvas.width = 0;
+        canvas.height = 0;
 
-        const url = URL.createObjectURL(blob);
-        item.convertedUrl = url;
+        item.convertedUrl = URL.createObjectURL(blob);
         item.convertedSize = (blob.size / 1024).toFixed(1);
         item.status = "done";
       } catch {
         item.status = "error";
       }
     }
-
     setImageBatch(updated);
     setIsConvertingImages(false);
     recordToolUsage("convert");
   };
 
-  // --- Handlers for Video to Audio ---
+  const handleConvertSvg = async () => {
+    if (!svgFile) return;
+    setIsConvertingSvg(true);
+    try {
+      const res = await svgToRaster(svgFile, svgFormat, svgScale);
+      setSvgResult({
+        url: res.url,
+        width: res.width,
+        height: res.height,
+        size: res.blob.size,
+      });
+      recordToolUsage("convert");
+    } catch (err: any) {
+      alert(err?.message || "Gagal mengonversi SVG.");
+    } finally {
+      setIsConvertingSvg(false);
+    }
+  };
+
   const handleExtractAudio = async () => {
-    if (!videoFile) return;
+    if (!mediaFile) return;
     setIsExtractingAudio(true);
     setAudioProgress(10);
     try {
-      const wavBlob = await extractAudioFromVideo(videoFile, (p) => setAudioProgress(p));
-      const url = URL.createObjectURL(wavBlob);
-      setAudioResultBlob(wavBlob);
-      setAudioResultUrl(url);
+      const wavBlob = await extractAudioFromVideo(mediaFile, (p) => setAudioProgress(p));
+      setAudioResultUrl(URL.createObjectURL(wavBlob));
       recordToolUsage("convert");
     } catch (err: any) {
-      alert(isEn ? "Failed to extract audio from video: " + err.message : "Gagal mengekstrak audio dari video: " + (err.message || "Format audio tidak didukung"));
+      alert((isEn ? "Failed to decode audio: " : "Gagal memproses audio: ") + (err?.message || ""));
     } finally {
       setIsExtractingAudio(false);
     }
   };
 
-  // --- Handlers for Data Studio ---
+  const handleExtractFrame = async () => {
+    if (!frameVideoFile) return;
+    setIsExtractingFrame(true);
+    try {
+      const res = await extractVideoFrame(frameVideoFile, frameTimestamp, frameFormat);
+      setFrameResult({
+        url: res.url,
+        width: res.width,
+        height: res.height,
+        duration: res.duration,
+      });
+      recordToolUsage("convert");
+    } catch (err: any) {
+      alert(err?.message || "Gagal mengekstrak frame video.");
+    } finally {
+      setIsExtractingFrame(false);
+    }
+  };
+
+  const handleTransformDocument = () => {
+    setDocError("");
+    try {
+      if (docMode === "md-to-html") setDocOutput(markdownToHtml(docInput));
+      else if (docMode === "html-to-md") setDocOutput(htmlToMarkdown(docInput));
+      else setDocOutput(htmlToPlainText(docInput));
+      recordToolUsage("convert");
+    } catch (err: any) {
+      setDocError(err?.message || "Format input tidak valid.");
+    }
+  };
+
   const handleTransformData = () => {
     setDataError("");
     try {
-      if (dataMode === "json-to-csv") {
-        setDataOutput(jsonToCsv(dataInput));
-      } else if (dataMode === "csv-to-json") {
-        setDataOutput(csvToJson(dataInput));
-      } else if (dataMode === "json-to-yaml") {
-        setDataOutput(jsonToYaml(dataInput));
+      switch (dataMode) {
+        case "json-to-csv":
+          setDataOutput(jsonToCsv(dataInput));
+          break;
+        case "csv-to-json":
+          setDataOutput(csvToJson(dataInput));
+          break;
+        case "json-to-yaml":
+          setDataOutput(jsonToYaml(dataInput));
+          break;
+        case "json-to-xml":
+          setDataOutput(jsonToXml(dataInput));
+          break;
+        case "xml-to-json":
+          setDataOutput(xmlToJson(dataInput));
+          break;
+        case "csv-to-tsv":
+          setDataOutput(csvToTsv(dataInput));
+          break;
+        case "tsv-to-csv":
+          setDataOutput(tsvToCsv(dataInput));
+          break;
+        case "json-format":
+          setDataOutput(formatJson(dataInput, false));
+          break;
+        case "json-minify":
+          setDataOutput(formatJson(dataInput, true));
+          break;
       }
       recordToolUsage("convert");
     } catch (err: any) {
@@ -293,7 +422,6 @@ export default function ConverterPage({
     }
   };
 
-  // --- Handlers for ZIP Studio ---
   const handleCreateZip = async () => {
     if (zipFiles.length === 0) return;
     setIsZipping(true);
@@ -305,8 +433,7 @@ export default function ConverterPage({
         }))
       );
       const blob = await createZipArchive(fileData);
-      const url = URL.createObjectURL(blob);
-      setZipResultUrl(url);
+      setZipResultUrl(URL.createObjectURL(blob));
       recordToolUsage("convert");
     } catch (err: any) {
       alert((isEn ? "Failed to create ZIP archive: " : "Gagal membuat arsip ZIP: ") + err.message);
@@ -324,67 +451,17 @@ export default function ConverterPage({
     }
   };
 
-  // --- Handlers for Image Compression ---
-  const handleProcessCompressImg = async () => {
-    if (compressImgFiles.length === 0) return;
-    setIsCompressingImg(true);
-    setCompressImgResults([]);
-    try {
-      const results = await batchCompressImages(
-        compressImgFiles,
-        {
-          quality: compressImgQuality / 100,
-          scaleRatio: compressImgScale,
-          format: compressImgFormat === "auto" ? undefined : compressImgFormat,
-        },
-        (current, total) => {
-          setCompressImgProgress({ current, total });
-        }
-      );
-      setCompressImgResults(results);
-      recordToolUsage("convert");
-    } catch (err: any) {
-      alert((isEn ? "Failed to compress images: " : "Gagal mengompresi gambar: ") + err.message);
-    } finally {
-      setIsCompressingImg(false);
-      setCompressImgProgress(null);
-    }
-  };
-
-  const handleDownloadAllCompressedImages = async () => {
-    if (compressImgResults.length === 0) return;
-    const filesToZip = compressImgResults.map((r) => {
-      const ext = r.format.toLowerCase();
-      const origName = r.originalFile.name.replace(/\.[^/.]+$/, "");
-      return new File([r.compressedBlob], `${origName}-compressed.${ext}`, {
-        type: r.compressedBlob.type,
-      });
-    });
-    const zipBlob = await createZipArchive(
-      await Promise.all(
-        filesToZip.map(async (f) => ({
-          name: f.name,
-          data: new Uint8Array(await f.arrayBuffer()),
-        }))
-      )
-    );
-    const zipUrl = URL.createObjectURL(zipBlob);
-    triggerDownload(zipUrl, `grainox-compressed-images-${Date.now()}.zip`, "all-compressed-images");
-  };
-
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      {/* Back Link */}
       <CleanLink
         href="/"
-        className="gap-2 text-xs font-medium text-slate-400 hover:text-amber-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-md p-1 inline-flex items-center"
+        className="gap-2 text-xs font-medium text-slate-400 hover:text-amber-400 transition-colors rounded-md p-1 inline-flex items-center"
       >
         <ArrowLeft className="w-4 h-4" /> {isEn ? "Back to Home" : "Kembali ke Beranda"}
       </CleanLink>
 
-      {/* Header Area */}
       <div className="space-y-1">
-        <h1 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-2.5">
+        <h1 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight flex items-center gap-2.5 flex-wrap">
           <ArrowRightLeft className="w-6 h-6 sm:w-7 sm:h-7 text-amber-400 shrink-0" />
           <span>{isEn ? "Universal File Converter" : "Konverter File Universal"}</span>
           <span className="text-[10px] sm:text-xs font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/25">
@@ -393,12 +470,12 @@ export default function ConverterPage({
         </h1>
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed font-normal max-w-3xl">
           {isEn
-            ? "Batch convert and compress files directly inside your browser. High-speed, private transformation for images, video audio extraction, structured data, and ZIP archives."
-            : "Konversi berkas instan untuk gambar, ekstraksi audio video, data tabel, dan arsip dengan privasi total tanpa batas ukuran."}
+            ? "CloudConvert-style multi-format converter running locally in your browser: Images, SVG vectors, Base64, Audio/Video extraction, Markdown/HTML documents, JSON/CSV/YAML/XML/TSV data, and ZIP archives."
+            : "Konverter multi-format lengkap di browser Anda: Gambar, vektor SVG, Base64, ekstraksi Audio/Video, dokumen Markdown/HTML, data JSON/CSV/YAML/XML/TSV, dan arsip ZIP."}
         </p>
       </div>
 
-      {/* Unified Category & Menu Bar */}
+      {/* Unified Category Bar */}
       <div className="flex items-center gap-1.5 bg-[#0B0E14] p-1.5 rounded-xl border border-white/[0.08] overflow-x-auto scrollbar-none shadow-inner">
         {categories.map((cat) => {
           const Icon = cat.icon;
@@ -414,7 +491,7 @@ export default function ConverterPage({
                   if (firstOfCat) setActiveTool(firstOfCat.id);
                 }
               }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
+              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
                 active
                   ? "bg-amber-500 text-slate-950 font-bold shadow-md shadow-amber-500/20 border border-amber-400"
                   : "text-slate-400 hover:text-white hover:bg-white/[0.05]"
@@ -427,12 +504,11 @@ export default function ConverterPage({
         })}
       </div>
 
-      {/* ACTIVE STUDIO WORKSPACE */}
+      {/* ACTIVE WORKSPACE */}
       {activeTool && (
-        <div className="rounded-2xl bg-[#11151D] border border-amber-500/30 p-4 sm:p-6 shadow-2xl relative overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="rounded-2xl bg-[#11151D] border border-amber-500/30 p-4 sm:p-6 shadow-2xl relative overflow-hidden">
           <BorderBeam size={320} duration={12} colorFrom="#F59E0B" colorTo="#34D399" />
 
-          {/* Active Tool Title Header */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-white/10">
             <div className="flex items-center gap-2.5">
               <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
@@ -440,34 +516,6 @@ export default function ConverterPage({
                 {toolsList.find((t) => t.id === activeTool)?.name}
               </h2>
             </div>
-
-            {/* Sub-tabs if Image Studio has multiple tools */}
-            {(activeTool === "image-converter" || activeTool === "compress-image") && (
-              <div className="flex items-center gap-1.5 bg-[#0B0E14] p-1 rounded-lg border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => setActiveTool("image-converter")}
-                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
-                    activeTool === "image-converter"
-                      ? "bg-amber-500 text-slate-950 font-bold shadow-sm"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {isEn ? "Format Converter" : "Konverter Format"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTool("compress-image")}
-                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
-                    activeTool === "compress-image"
-                      ? "bg-amber-500 text-slate-950 font-bold shadow-sm"
-                      : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {isEn ? "Compress Images" : "Kompres Foto"}
-                </button>
-              </div>
-            )}
 
             <button
               type="button"
@@ -478,174 +526,9 @@ export default function ConverterPage({
             </button>
           </div>
 
-          {/* 1. SMART PHOTO / IMAGE COMPRESSOR */}
-          {activeTool === "compress-image" && (
-            <div className="space-y-4">
-              <p className="text-xs text-slate-300">
-                {isEn
-                  ? "Compress photo and image file size (JPG, PNG, WebP) without visible loss of sharpness directly in your browser."
-                  : "Kompres ukuran file foto (JPG, PNG, WebP) tanpa mengurangi ketajaman gambar secara drastis di browser."}
-              </p>
-
-              {/* Quality & Scale sliders */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#161B26] border border-white/10">
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs font-mono">
-                    <span className="text-slate-400">{isEn ? "Compression Quality:" : "Kualitas Kompresi:"}</span>
-                    <span className="text-amber-400 font-bold">{compressImgQuality}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="10"
-                    max="95"
-                    value={compressImgQuality}
-                    onChange={(e) => setCompressImgQuality(Number(e.target.value))}
-                    className="w-full accent-amber-500 h-1.5 bg-black/40 rounded-lg cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>{isEn ? "Smaller File" : "Lebih Kecil"}</span>
-                    <span>{isEn ? "Balanced (75%)" : "Seimbang (75%)"}</span>
-                    <span>{isEn ? "Best Quality" : "Kualitas Tinggi"}</span>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex justify-between text-xs font-mono">
-                    <span className="text-slate-400">{isEn ? "Resolution Scaling:" : "Skala Resolusi:"}</span>
-                    <span className="text-amber-400 font-bold">{Math.round(compressImgScale * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.25"
-                    max="1.0"
-                    step="0.05"
-                    value={compressImgScale}
-                    onChange={(e) => setCompressImgScale(Number(e.target.value))}
-                    className="w-full accent-amber-500 h-1.5 bg-black/40 rounded-lg cursor-pointer"
-                  />
-                  <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>25%</span>
-                    <span>50%</span>
-                    <span>75%</span>
-                    <span>100% (Original)</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Upload Drop Box */}
-              <DropZone
-                id="compress-img-input"
-                accept="image/*"
-                multiple
-                icon={Sliders}
-                title={
-                  compressImgFiles.length > 0
-                    ? isEn
-                      ? `${compressImgFiles.length} photos selected`
-                      : `${compressImgFiles.length} foto dipilih`
-                    : isEn
-                    ? "Click or Drag & Drop Photos to Compress (Batch Supported)"
-                    : "Pilih atau Drag & Drop Foto untuk Dikompres (Bisa Batch Banyak)"
-                }
-                subtitle="JPG, PNG, WebP, GIF, BMP • 100% on-device privacy"
-                badge={compressImgFiles.length > 0 ? `${compressImgFiles.length} Files` : undefined}
-                onFilesSelected={(files) => {
-                  setCompressImgFiles(files);
-                  setCompressImgResults([]);
-                }}
-              />
-
-              {compressImgFiles.length > 0 && (
-                <div className="flex items-center gap-3 pt-2">
-                  <ShimmerButton
-                    onClick={handleProcessCompressImg}
-                    disabled={isCompressingImg}
-                    className="h-10 px-5 text-xs font-bold"
-                  >
-                    {isCompressingImg
-                      ? isEn
-                        ? `Compressing (${compressImgProgress?.current || 0}/${compressImgProgress?.total || 0})...`
-                        : `Mengompres (${compressImgProgress?.current || 0}/${compressImgProgress?.total || 0})...`
-                      : isEn
-                      ? `Compress ${compressImgFiles.length} Photos`
-                      : `Mulai Kompres ${compressImgFiles.length} Foto`}
-                  </ShimmerButton>
-
-                  {compressImgResults.length > 1 && (
-                    <button
-                      onClick={handleDownloadAllCompressedImages}
-                      className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg shadow-amber-500/20 transition-all"
-                    >
-                      <Download className="w-4 h-4" />
-                      {isEn ? "Download All as ZIP" : "Unduh Semua (ZIP)"}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Compression Results Table */}
-              {compressImgResults.length > 0 && (
-                <div className="space-y-2 pt-2">
-                  <div className="text-xs font-mono font-bold text-slate-300">
-                    {isEn ? "Compression Results:" : "Hasil Kompresi Berkas:"}
-                  </div>
-                  <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                    {compressImgResults.map((r, i) => (
-                      <div
-                        key={i}
-                        className="flex items-center justify-between p-3 rounded-xl bg-[#141A24] border border-white/10 text-xs"
-                      >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <img
-                            src={r.dataUrl}
-                            alt={r.originalFile.name}
-                            className="w-10 h-10 rounded-lg object-cover bg-black/40 border border-white/10 shrink-0"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="font-bold text-white truncate">{r.originalFile.name}</div>
-                            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 mt-0.5">
-                              <span>{formatBytes(r.originalSize)}</span>
-                              <span>→</span>
-                              <span className="text-emerald-400 font-bold">{formatBytes(r.compressedSize)}</span>
-                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
-                                {isEn ? `Saved ${r.savingsPercent}%` : `Hemat ${r.savingsPercent}%`}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <button
-                          onClick={() => {
-                            const ext = r.format.toLowerCase();
-                            const origName = r.originalFile.name.replace(/\.[^/.]+$/, "");
-                            triggerDownload(
-                              r.dataUrl,
-                              `${origName}-compressed.${ext}`,
-                              `comp-img-${i}`
-                            );
-                          }}
-                          className="h-8 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all ml-3 shrink-0"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          {downloadedSet.has(`comp-img-${i}`) ? (isEn ? "Saved ✓" : "Diunduh ✓") : isEn ? "Download" : "Unduh"}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 2. UNIVERSAL IMAGE CONVERTER */}
+          {/* 1. IMAGE FORMAT CONVERTER */}
           {activeTool === "image-converter" && (
             <div className="space-y-4">
-              <p className="text-xs text-slate-300">
-                {isEn
-                  ? "Batch convert multiple images to WebP, PNG, JPG, or ICO with full local browser privacy."
-                  : "Konversi gambar batch ke format WebP, PNG, JPG, atau ICO langsung di browser tanpa upload ke server."}
-              </p>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#161B26] border border-white/10">
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-slate-300">
@@ -656,9 +539,10 @@ export default function ConverterPage({
                     onChange={(e) => setImgFormat(e.target.value as any)}
                     className="w-full bg-[#0D1017] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
                   >
-                    <option value="webp">WebP (Modern & Ultra Compact)</option>
+                    <option value="webp">WebP (Modern & Compact)</option>
                     <option value="png">PNG (Lossless Transparency)</option>
                     <option value="jpeg">JPG / JPEG (Universal Standard)</option>
+                    <option value="bmp">BMP (Uncompressed Bitmap)</option>
                     <option value="ico">ICO (Website Favicon)</option>
                   </select>
                 </div>
@@ -675,11 +559,6 @@ export default function ConverterPage({
                     onChange={(e) => setImgQuality(Number(e.target.value))}
                     className="w-full accent-amber-500 h-1.5 bg-black/40 rounded-lg cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] text-slate-500 font-mono">
-                    <span>30%</span>
-                    <span>90% (Lossless)</span>
-                    <span>100%</span>
-                  </div>
                 </div>
               </div>
 
@@ -689,10 +568,10 @@ export default function ConverterPage({
                 multiple
                 icon={FilePlus}
                 title={isEn ? "Click or Drag & Drop Images for Batch Conversion" : "Klik atau Drag & Drop Gambar untuk Konversi Batch"}
-                subtitle="PNG, JPG, WebP, GIF, SVG, BMP, AVIF • Batch conversion"
+                subtitle="PNG, JPG, WebP, GIF, SVG, BMP, AVIF"
                 onFilesSelected={(files) => {
                   const newItems = files.map((f) => ({
-                    id: `${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
+                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                     file: f,
                     preview: URL.createObjectURL(f),
                     status: "pending",
@@ -704,9 +583,7 @@ export default function ConverterPage({
               {imageBatch.length > 0 && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>
-                      {imageBatch.length} {isEn ? "files in queue" : "file dalam antrean"}
-                    </span>
+                    <span>{imageBatch.length} {isEn ? "files in queue" : "file dalam antrean"}</span>
                     <button
                       onClick={() => setImageBatch([])}
                       className="text-rose-400 hover:text-rose-300 text-xs flex items-center gap-1"
@@ -715,78 +592,42 @@ export default function ConverterPage({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 max-h-48 overflow-y-auto p-2 rounded-xl bg-black/30 border border-white/5">
-                    {imageBatch.map((item, i) => (
-                      <div
-                        key={item.id}
-                        className="relative group rounded-lg overflow-hidden border border-white/10 bg-[#141A24] aspect-square flex flex-col items-center justify-center p-1 text-center"
-                      >
-                        <img
-                          src={item.preview}
-                          alt={item.file.name}
-                          className="w-full h-full object-cover rounded opacity-80"
-                        />
-                        <span className="absolute bottom-1 inset-x-1 text-[9px] font-mono text-white bg-black/80 truncate px-1 rounded">
-                          {item.file.name}
-                        </span>
-                        <button
-                          onClick={() => setImageBatch(imageBatch.filter((_, idx) => idx !== i))}
-                          className="absolute top-1 right-1 p-1 rounded-md bg-rose-500/80 text-white opacity-0 group-hover:opacity-100 transition-opacity"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-3 pt-2">
+                  <div className="flex items-center gap-3">
                     <ShimmerButton
                       onClick={handleConvertImages}
                       disabled={isConvertingImages}
                       className="h-10 px-5 text-xs font-bold"
                     >
                       {isConvertingImages
-                        ? isEn
-                          ? "Converting Images..."
-                          : "Mengonversi Gambar..."
-                        : isEn
-                        ? `Convert All to ${imgFormat.toUpperCase()}`
-                        : `Konversi Semua ke ${imgFormat.toUpperCase()}`}
+                        ? isEn ? "Converting..." : "Mengonversi..."
+                        : isEn ? `Convert All to ${imgFormat.toUpperCase()}` : `Konversi Semua ke ${imgFormat.toUpperCase()}`}
                     </ShimmerButton>
                   </div>
 
-                  {/* Converted items download list */}
                   {imageBatch.some((b) => b.status === "done") && (
-                    <div className="space-y-2 pt-2">
-                      <div className="text-xs font-mono font-bold text-slate-300">
-                        {isEn ? "Converted Files Ready:" : "File Hasil Konversi:"}
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {imageBatch
-                          .filter((b) => b.status === "done")
-                          .map((b) => {
-                            const newFilename = `${b.file.name.replace(/\.[^/.]+$/, "")}.${imgFormat}`;
-                            return (
-                              <div
-                                key={b.id}
-                                className="flex items-center justify-between p-2.5 rounded-lg bg-[#141A24] border border-white/10 text-xs"
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+                      {imageBatch
+                        .filter((b) => b.status === "done")
+                        .map((b) => {
+                          const newFilename = `${b.file.name.replace(/\.[^/.]+$/, "")}.${imgFormat}`;
+                          return (
+                            <div
+                              key={b.id}
+                              className="flex items-center justify-between p-2.5 rounded-lg bg-[#141A24] border border-white/10 text-xs"
+                            >
+                              <span className="truncate flex-1 font-mono text-slate-300 pr-2">
+                                {newFilename} ({b.convertedSize} KB)
+                              </span>
+                              <button
+                                onClick={() => triggerDownload(b.convertedUrl!, newFilename, b.id)}
+                                className="px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1"
                               >
-                                <span className="truncate flex-1 font-mono text-slate-300 pr-2">
-                                  {newFilename} ({b.convertedSize} KB)
-                                </span>
-                                <button
-                                  onClick={() =>
-                                    triggerDownload(b.convertedUrl!, newFilename, b.id)
-                                  }
-                                  className="px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1 transition-all"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  {downloadedSet.has(b.id) ? "✓" : isEn ? "Download" : "Unduh"}
-                                </button>
-                              </div>
-                            );
-                          })}
-                      </div>
+                                <Download className="w-3 h-3" />
+                                {downloadedSet.has(b.id) ? "✓" : isEn ? "Download" : "Unduh"}
+                              </button>
+                            </div>
+                          );
+                        })}
                     </div>
                   )}
                 </div>
@@ -794,77 +635,72 @@ export default function ConverterPage({
             </div>
           )}
 
-          {/* 3. VIDEO TO MP3 / AUDIO */}
-          {activeTool === "video-to-mp3" && (
+          {/* 2. SVG TO RASTER */}
+          {activeTool === "svg-converter" && (
             <div className="space-y-4">
-              <p className="text-xs text-slate-300">
-                {isEn
-                  ? "Extract pristine audio directly from MP4 and WebM videos without server uploads."
-                  : "Ekstrak trek suara atau musik dari video MP4/WebM secara langsung di browsermu."}
-              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#161B26] border border-white/10">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">Output Format</label>
+                  <select
+                    value={svgFormat}
+                    onChange={(e) => setSvgFormat(e.target.value as any)}
+                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg px-3 py-2 text-xs text-white"
+                  >
+                    <option value="image/png">PNG (Transparent)</option>
+                    <option value="image/webp">WebP</option>
+                    <option value="image/jpeg">JPEG (White Background)</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">Render Scale</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([1, 2, 4] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setSvgScale(s)}
+                        className={`py-2 rounded-lg text-xs font-mono font-bold border ${
+                          svgScale === s
+                            ? "border-amber-400 bg-amber-500/20 text-amber-300"
+                            : "border-white/10 bg-[#0D1017] text-slate-400"
+                        }`}
+                      >
+                        {s}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
 
               <DropZone
-                id="video-to-mp3-input"
-                accept="video/*"
-                icon={Music}
-                title={
-                  videoFile
-                    ? videoFile.name
-                    : isEn
-                    ? "Click or Drag & Drop Video File (MP4, WebM, MOV)"
-                    : "Pilih atau Drag & Drop Video (MP4, WebM, MOV)"
-                }
-                subtitle={
-                  videoFile
-                    ? formatBytes(videoFile.size)
-                    : isEn
-                    ? "Extracts pristine audio directly in browser"
-                    : "Ekstrak audio langsung di browsermu"
-                }
-                badge={videoFile ? "Video Selected" : undefined}
+                id="svg-input"
+                accept=".svg,image/svg+xml"
+                icon={FileCode2}
+                title={svgFile ? svgFile.name : "Drop an SVG file here"}
+                subtitle="Vector SVG → High-DPI PNG / WebP / JPG"
                 onFilesSelected={(files) => {
                   if (files[0]) {
-                    setVideoFile(files[0]);
-                    setAudioResultUrl(null);
+                    setSvgFile(files[0]);
+                    setSvgResult(null);
                   }
                 }}
               />
 
-              {videoFile && (
-                <div className="flex items-center gap-3 pt-2">
-                  <ShimmerButton
-                    onClick={handleExtractAudio}
-                    disabled={isExtractingAudio}
-                    className="h-10 px-5 text-xs font-bold"
-                  >
-                    {isExtractingAudio
-                      ? isEn
-                        ? `Extracting (${audioProgress}%)...`
-                        : `Mengekstrak (${audioProgress}%)...`
-                      : isEn
-                      ? "Extract Audio Track"
-                      : "Mulai Ekstraksi Audio"}
+              {svgFile && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <ShimmerButton onClick={handleConvertSvg} disabled={isConvertingSvg} className="h-10 px-5 text-xs font-bold">
+                    {isConvertingSvg ? "Rendering SVG..." : `Render ${svgScale}x Raster`}
                   </ShimmerButton>
-
-                  {audioResultUrl && (
+                  {svgResult && (
                     <button
-                      onClick={() =>
-                        triggerDownload(
-                          audioResultUrl,
-                          `${videoFile.name.replace(/\.[^/.]+$/, "")}.wav`,
-                          "video-audio"
-                        )
-                      }
-                      className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all"
+                      onClick={() => {
+                        const ext = svgFormat.split("/")[1];
+                        triggerDownload(svgResult.url, `${svgFile.name.replace(/\.svg$/i, "")}-${svgScale}x.${ext}`, "svg-out");
+                      }}
+                      className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2"
                     >
                       <Download className="w-4 h-4" />
-                      {downloadedSet.has("video-audio")
-                        ? isEn
-                          ? "Downloaded ✓"
-                          : "Sudah Diunduh ✓"
-                        : isEn
-                        ? "Download Audio"
-                        : "Unduh File Audio"}
+                      Download ({svgResult.width}×{svgResult.height} • {formatBytes(svgResult.size)})
                     </button>
                   )}
                 </div>
@@ -872,26 +708,245 @@ export default function ConverterPage({
             </div>
           )}
 
-          {/* 4. DATA STUDIO */}
+          {/* 3. BASE64 STUDIO */}
+          {activeTool === "base64-studio" && (
+            <div className="space-y-4">
+              <DropZone
+                id="base64-input"
+                icon={Code2}
+                title={base64Filename || "Drop any image or small file to encode as Base64 Data URI"}
+                subtitle="Instant client-side Base64 encoding for CSS, HTML, or JSON"
+                onFilesSelected={async (files) => {
+                  if (files[0]) {
+                    setBase64Filename(files[0].name);
+                    const b64 = await fileToBase64(files[0]);
+                    setBase64Output(b64);
+                    recordToolUsage("convert");
+                  }
+                }}
+              />
+              {base64Output && (
+                <div className="space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-slate-300 font-semibold">Base64 Data URI ({formatBytes(base64Output.length)})</span>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(base64Output);
+                        setCopiedBase64(true);
+                        setTimeout(() => setCopiedBase64(false), 2000);
+                      }}
+                      className="text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedBase64 ? "Copied ✓" : "Copy Base64"}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={6}
+                    readOnly
+                    value={base64Output}
+                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg p-3 text-xs text-emerald-400 font-mono"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 4. VIDEO / AUDIO TO WAV */}
+          {activeTool === "video-to-audio" && (
+            <div className="space-y-4">
+              <DropZone
+                id="video-to-audio-input"
+                accept="video/*,audio/*"
+                icon={Music}
+                title={mediaFile ? mediaFile.name : "Drop Video (MP4, WebM, MOV) or Audio (MP3, OGG, FLAC)"}
+                subtitle={mediaFile ? formatBytes(mediaFile.size) : "Extracts or converts audio to lossless WAV in your browser"}
+                onFilesSelected={(files) => {
+                  if (files[0]) {
+                    setMediaFile(files[0]);
+                    setAudioResultUrl(null);
+                  }
+                }}
+              />
+              {mediaFile && (
+                <div className="flex items-center gap-3">
+                  <ShimmerButton onClick={handleExtractAudio} disabled={isExtractingAudio} className="h-10 px-5 text-xs font-bold">
+                    {isExtractingAudio ? `Processing (${audioProgress}%)...` : "Convert to WAV"}
+                  </ShimmerButton>
+                  {audioResultUrl && (
+                    <button
+                      onClick={() => triggerDownload(audioResultUrl, `${mediaFile.name.replace(/\.[^/.]+$/, "")}.wav`, "audio-wav")}
+                      className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2"
+                    >
+                      <Download className="w-4 h-4" /> Download WAV
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. VIDEO FRAME EXTRACTOR */}
+          {activeTool === "video-frame" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#161B26] border border-white/10">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">Timestamp (seconds)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={frameTimestamp}
+                    onChange={(e) => setFrameTimestamp(Math.max(0, Number(e.target.value)))}
+                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">Frame Format</label>
+                  <select
+                    value={frameFormat}
+                    onChange={(e) => setFrameFormat(e.target.value as any)}
+                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg px-3 py-2 text-xs text-white"
+                  >
+                    <option value="image/png">PNG (Lossless)</option>
+                    <option value="image/jpeg">JPEG</option>
+                    <option value="image/webp">WebP</option>
+                  </select>
+                </div>
+              </div>
+
+              <DropZone
+                id="video-frame-input"
+                accept="video/*"
+                icon={Film}
+                title={frameVideoFile ? frameVideoFile.name : "Drop a video file (MP4, WebM, MOV)"}
+                subtitle="Extract full-resolution still frame at exact timestamp"
+                onFilesSelected={(files) => {
+                  if (files[0]) {
+                    setFrameVideoFile(files[0]);
+                    setFrameResult(null);
+                  }
+                }}
+              />
+
+              {frameVideoFile && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <ShimmerButton onClick={handleExtractFrame} disabled={isExtractingFrame} className="h-10 px-5 text-xs font-bold">
+                    {isExtractingFrame ? "Extracting Frame..." : `Capture Frame at ${frameTimestamp}s`}
+                  </ShimmerButton>
+                  {frameResult && (
+                    <button
+                      onClick={() => {
+                        const ext = frameFormat.split("/")[1];
+                        triggerDownload(frameResult.url, `${frameVideoFile.name.replace(/\.[^/.]+$/, "")}-frame-${frameTimestamp}s.${ext}`, "vid-frame");
+                      }}
+                      className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2"
+                    >
+                      <Download className="w-4 h-4" /> Download ({frameResult.width}×{frameResult.height})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 6. MARKDOWN / HTML / TEXT */}
+          {activeTool === "markdown-studio" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { id: "md-to-html", label: "Markdown → HTML" },
+                  { id: "html-to-md", label: "HTML → Markdown" },
+                  { id: "html-to-txt", label: "HTML → Plain Text" },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setDocMode(m.id as any)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border ${
+                      docMode === m.id
+                        ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/50"
+                        : "bg-[#161B26] text-slate-400 border-white/10 hover:text-white"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <textarea
+                  rows={8}
+                  placeholder={docMode === "md-to-html" ? "# Hello Grainox\n\nWrite **Markdown** here..." : "<h1>Hello Grainox</h1><p>Paste <strong>HTML</strong> here...</p>"}
+                  value={docInput}
+                  onChange={(e) => setDocInput(e.target.value)}
+                  className="w-full bg-[#141A24] border border-white/10 rounded-lg p-3 text-xs text-white font-mono"
+                />
+                <div className="space-y-1.5">
+                  <div className="flex justify-end">
+                    {docOutput && (
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(docOutput);
+                          setCopiedDoc(true);
+                          setTimeout(() => setCopiedDoc(false), 2000);
+                        }}
+                        className="text-[11px] text-amber-400 flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" /> {copiedDoc ? "Copied ✓" : "Copy"}
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={8}
+                    readOnly
+                    value={docOutput}
+                    placeholder="Converted output..."
+                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg p-3 text-xs text-emerald-400 font-mono"
+                  />
+                </div>
+              </div>
+              {docError && <div className="text-xs text-rose-400">{docError}</div>}
+              <div className="flex items-center gap-3">
+                <ShimmerButton onClick={handleTransformDocument} disabled={!docInput.trim()} className="h-10 px-5 text-xs font-bold">
+                  Convert Document
+                </ShimmerButton>
+                {docOutput && (
+                  <button
+                    onClick={() => {
+                      const ext = docMode === "md-to-html" ? "html" : docMode === "html-to-md" ? "md" : "txt";
+                      const blob = new Blob([docOutput], { type: "text/plain" });
+                      triggerDownload(URL.createObjectURL(blob), `converted.${ext}`, "doc-out");
+                    }}
+                    className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" /> Download .{docMode === "md-to-html" ? "html" : docMode === "html-to-md" ? "md" : "txt"}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 7. DATA STUDIO */}
           {activeTool === "data-studio" && (
             <div className="space-y-4">
-              <p className="text-xs text-slate-300">
-                {isEn
-                  ? "Transform data bidirectionally between JSON, CSV tabular data, and YAML."
-                  : "Ubah data secara instan antara format JSON, tabel CSV, dan dokumen YAML."}
-              </p>
-
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {[
                   { id: "json-to-csv", label: "JSON → CSV" },
                   { id: "csv-to-json", label: "CSV → JSON" },
                   { id: "json-to-yaml", label: "JSON → YAML" },
+                  { id: "json-to-xml", label: "JSON → XML" },
+                  { id: "xml-to-json", label: "XML → JSON" },
+                  { id: "csv-to-tsv", label: "CSV → TSV" },
+                  { id: "tsv-to-csv", label: "TSV → CSV" },
+                  { id: "json-format", label: "Format JSON" },
+                  { id: "json-minify", label: "Minify JSON" },
                 ].map((mode) => (
                   <button
                     key={mode.id}
                     type="button"
                     onClick={() => setDataMode(mode.id as any)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-all border ${
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-bold transition-all border ${
                       dataMode === mode.id
                         ? "bg-indigo-500/20 text-indigo-300 border-indigo-500/50"
                         : "bg-[#161B26] text-slate-400 border-white/10 hover:text-white"
@@ -903,24 +958,15 @@ export default function ConverterPage({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <textarea
+                  rows={8}
+                  placeholder="Paste JSON, CSV, TSV, or XML here..."
+                  value={dataInput}
+                  onChange={(e) => setDataInput(e.target.value)}
+                  className="w-full bg-[#141A24] border border-white/10 rounded-lg p-3 text-xs text-white placeholder-slate-500 font-mono"
+                />
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-slate-300">{isEn ? "Input Data:" : "Data Input:"}</label>
-                  <textarea
-                    rows={8}
-                    placeholder={
-                      dataMode === "json-to-csv"
-                        ? '[{"id": 1, "name": "Grainox", "role": "Utility"}]'
-                        : "id,name,role\n1,Grainox,Utility"
-                    }
-                    value={dataInput}
-                    onChange={(e) => setDataInput(e.target.value)}
-                    className="w-full bg-[#141A24] border border-white/10 rounded-lg p-3 text-xs text-white placeholder-slate-500 font-mono focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex justify-between items-center">
-                    <label className="text-xs font-semibold text-slate-300">{isEn ? "Output Result:" : "Hasil Output:"}</label>
+                  <div className="flex justify-end">
                     {dataOutput && (
                       <button
                         onClick={() => {
@@ -928,19 +974,18 @@ export default function ConverterPage({
                           setCopiedData(true);
                           setTimeout(() => setCopiedData(false), 2000);
                         }}
-                        className="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                        className="text-[11px] text-amber-400 flex items-center gap-1"
                       >
-                        <Copy className="w-3 h-3" />
-                        {copiedData ? (isEn ? "Copied! ✓" : "Tersalin! ✓") : isEn ? "Copy Result" : "Salin"}
+                        <Copy className="w-3 h-3" /> {copiedData ? "Copied ✓" : "Copy"}
                       </button>
                     )}
                   </div>
                   <textarea
                     rows={8}
                     readOnly
-                    placeholder={isEn ? "Converted data will appear here..." : "Hasil konversi data akan muncul di sini..."}
                     value={dataOutput}
-                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg p-3 text-xs text-emerald-400 font-mono focus:outline-none"
+                    placeholder="Converted output..."
+                    className="w-full bg-[#0D1017] border border-white/10 rounded-lg p-3 text-xs text-emerald-400 font-mono"
                   />
                 </div>
               </div>
@@ -951,126 +996,83 @@ export default function ConverterPage({
                 </div>
               )}
 
-              <div className="flex items-center gap-3 pt-2">
-                <ShimmerButton
-                  onClick={handleTransformData}
-                  disabled={!dataInput.trim()}
-                  className="h-10 px-5 text-xs font-bold"
-                >
+              <div className="flex items-center gap-3">
+                <ShimmerButton onClick={handleTransformData} disabled={!dataInput.trim()} className="h-10 px-5 text-xs font-bold">
                   {isEn ? "Convert Data Now" : "Konversi Data"}
                 </ShimmerButton>
-
                 {dataOutput && (
                   <button
                     onClick={() => {
-                      const ext = dataMode === "json-to-csv" ? "csv" : dataMode === "csv-to-json" ? "json" : "yaml";
+                      const ext =
+                        dataMode.endsWith("csv") ? "csv" :
+                        dataMode.endsWith("tsv") ? "tsv" :
+                        dataMode.endsWith("yaml") ? "yaml" :
+                        dataMode.endsWith("xml") ? "xml" : "json";
                       const blob = new Blob([dataOutput], { type: "text/plain" });
-                      const url = URL.createObjectURL(blob);
-                      triggerDownload(url, `converted-data.${ext}`, "data-output");
+                      triggerDownload(URL.createObjectURL(blob), `converted-data.${ext}`, "data-output");
                     }}
-                    className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all"
+                    className="h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-2"
                   >
-                    <Download className="w-4 h-4" />
-                    {isEn ? "Download Data File" : "Unduh File Data"}
+                    <Download className="w-4 h-4" /> Download
                   </button>
                 )}
               </div>
             </div>
           )}
 
-          {/* 5. ZIP STUDIO */}
+          {/* 8. ZIP STUDIO */}
           {activeTool === "zip-studio" && (
-            <div className="space-y-4">
-              <p className="text-xs text-slate-300">
-                {isEn
-                  ? "Compress files into a single ZIP archive or inspect archive contents safely on-device."
-                  : "Kompres berbagai file menjadi arsip ZIP atau periksa isi file ZIP langsung di browsermu."}
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Create ZIP */}
-                <div className="p-4 rounded-xl bg-[#141A24] border border-white/10 space-y-3">
-                  <div className="font-bold text-white text-xs">{isEn ? "Create ZIP Archive" : "Buat Arsip ZIP Baru"}</div>
-                  <DropZone
-                    id="create-zip-input"
-                    multiple
-                    compact
-                    title={
-                      zipFiles.length > 0
-                        ? isEn
-                          ? `${zipFiles.length} files selected`
-                          : `${zipFiles.length} file dipilih`
-                        : isEn
-                        ? "Click or Drag Files to Archive"
-                        : "Pilih atau Drag File untuk di-ZIP"
-                    }
-                    subtitle={isEn ? "Add any files to compress into ZIP" : "Tambah file apapun ke arsip ZIP"}
-                    badge={zipFiles.length > 0 ? `${zipFiles.length} Files` : undefined}
-                    onFilesSelected={(files) => {
-                      setZipFiles(files);
-                      setZipResultUrl(null);
-                    }}
-                  />
-
-                  {zipFiles.length > 0 && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <ShimmerButton
-                        onClick={handleCreateZip}
-                        disabled={isZipping}
-                        className="h-9 px-4 text-xs font-bold"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-4 rounded-xl bg-[#141A24] border border-white/10 space-y-3">
+                <div className="font-bold text-white text-xs">{isEn ? "Create ZIP Archive" : "Buat Arsip ZIP"}</div>
+                <DropZone
+                  id="create-zip-input"
+                  multiple
+                  compact
+                  title={zipFiles.length > 0 ? `${zipFiles.length} files selected` : "Drop files to archive"}
+                  onFilesSelected={(files) => {
+                    setZipFiles(files);
+                    setZipResultUrl(null);
+                  }}
+                />
+                {zipFiles.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <ShimmerButton onClick={handleCreateZip} disabled={isZipping} className="h-9 px-4 text-xs font-bold">
+                      {isZipping ? "Zipping..." : "Build ZIP"}
+                    </ShimmerButton>
+                    {zipResultUrl && (
+                      <button
+                        onClick={() => triggerDownload(zipResultUrl, `grainox-archive-${Date.now()}.zip`, "zip-created")}
+                        className="h-9 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
                       >
-                        {isZipping ? (isEn ? "Zipping..." : "Membuat ZIP...") : isEn ? "Build ZIP" : "Buat ZIP"}
-                      </ShimmerButton>
+                        <Download className="w-3.5 h-3.5" /> Download ZIP
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
-                      {zipResultUrl && (
-                        <button
-                          onClick={() =>
-                            triggerDownload(
-                              zipResultUrl,
-                              `grainox-archive-${Date.now()}.zip`,
-                              "zip-created"
-                            )
-                          }
-                          className="h-9 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          {isEn ? "Download ZIP" : "Unduh ZIP"}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Inspect ZIP */}
-                <div className="p-4 rounded-xl bg-[#141A24] border border-white/10 space-y-3">
-                  <div className="font-bold text-white text-xs">{isEn ? "Inspect ZIP Archive" : "Buka & Periksa File ZIP"}</div>
-                  <DropZone
-                    id="inspect-zip-input"
-                    accept=".zip,application/zip"
-                    compact
-                    title={isEn ? "Click or Drag .ZIP Archive" : "Pilih atau Drag File .ZIP"}
-                    subtitle={isEn ? "Extract and inspect archive contents" : "Periksa daftar isi dan ekstrak berkas"}
-                    onFilesSelected={(files) => {
-                      if (files[0]) {
-                        handleInspectZip(files[0]);
-                      }
-                    }}
-                  />
-
-                  {zipEntries.length > 0 && (
-                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                      {zipEntries.map((entry, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between text-[11px] font-mono text-slate-300 p-1.5 rounded bg-black/40"
-                        >
-                          <span className="truncate pr-2">{entry.name}</span>
-                          <span className="text-slate-500 shrink-0">{formatBytes(entry.size)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+              <div className="p-4 rounded-xl bg-[#141A24] border border-white/10 space-y-3">
+                <div className="font-bold text-white text-xs">{isEn ? "Inspect ZIP Archive" : "Periksa File ZIP"}</div>
+                <DropZone
+                  id="inspect-zip-input"
+                  accept=".zip,application/zip"
+                  compact
+                  title="Drop .ZIP Archive"
+                  onFilesSelected={(files) => {
+                    if (files[0]) handleInspectZip(files[0]);
+                  }}
+                />
+                {zipEntries.length > 0 && (
+                  <div className="space-y-1 max-h-36 overflow-y-auto">
+                    {zipEntries.map((entry, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-[11px] font-mono text-slate-300 p-1.5 rounded bg-black/40">
+                        <span className="truncate pr-2">{entry.name}</span>
+                        <span className="text-slate-500 shrink-0">{formatBytes(entry.size)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1083,33 +1085,22 @@ export default function ConverterPage({
           <div>
             <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
               {isEn ? "Complete Converter Tools Suite" : "Katalog Lengkap Converter"}{" "}
-              <span className="text-xs font-normal text-amber-400 font-mono">
-                ({toolsList.length} {isEn ? "Tools" : "Alat"})
-              </span>
+              <span className="text-xs font-normal text-amber-400 font-mono">({toolsList.length} Tools)</span>
             </h2>
-            <p className="text-xs text-slate-400">
-              {isEn
-                ? "Select a converter module below to open its dedicated workspace"
-                : "Pilih modul converter di bawah untuk membuka ruang kerja studio"}
-            </p>
           </div>
-
-          <div className="w-full sm:w-64">
-            <input
-              type="text"
-              placeholder={isEn ? "Search converter tools... (e.g. webp, mp3)" : "Cari converter... (misal: webp, mp3)"}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-[#12151E] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
-            />
-          </div>
+          <input
+            type="text"
+            placeholder={isEn ? "Search converters (svg, xml, wav, webp)..." : "Cari converter (svg, xml, wav, webp)..."}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full sm:w-72 bg-[#12151E] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+          />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {filteredTools.map((tool) => {
             const Icon = tool.icon;
             const isSelected = activeTool === tool.id;
-
             return (
               <div
                 key={tool.id}
@@ -1121,36 +1112,21 @@ export default function ConverterPage({
                 }`}
               >
                 <div>
-                  <div className="flex items-center justify-between mb-3">
-                    <div
-                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform ${tool.accent}`}
-                    >
+                  <div className="flex items-center justify-between mb-3 gap-1">
+                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${tool.accent}`}>
                       <Icon className="w-4 h-4" />
                     </div>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.04] text-slate-300 border border-white/10">
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/[0.04] text-slate-300 border border-white/10 truncate">
                       {tool.badge}
                     </span>
                   </div>
-
-                  <h3 className="text-sm font-bold text-white group-hover:text-amber-400 transition-colors">
-                    {tool.name}
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                    {tool.desc}
-                  </p>
+                  <h3 className="text-sm font-bold text-white group-hover:text-amber-400 transition-colors">{tool.name}</h3>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">{tool.desc}</p>
                 </div>
-
-                <div className="pt-4 flex items-center justify-between border-t border-white/[0.06] mt-4">
-                  <span className="text-[11px] font-semibold text-amber-400 group-hover:translate-x-0.5 transition-transform flex items-center gap-1">
-                    {isSelected
-                      ? isEn
-                        ? "Active Workspace •"
-                        : "Sedang Aktif •"
-                      : isEn
-                      ? "Open Studio →"
-                      : "Buka Studio →"}
+                <div className="pt-3 flex items-center justify-between border-t border-white/[0.06] mt-3">
+                  <span className="text-[11px] font-semibold text-amber-400">
+                    {isSelected ? (isEn ? "Active •" : "Aktif •") : isEn ? "Open →" : "Buka →"}
                   </span>
-                  <span className="text-[10px] font-mono text-slate-400">Converter</span>
                 </div>
               </div>
             );
@@ -1158,7 +1134,53 @@ export default function ConverterPage({
         </div>
       </div>
 
-      {/* Real-time Tool Analytics Bar */}
+      {/* Moved Tools Notice (Photo Optimization -> AI Photo Studio, PDF -> PDF Studio) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+        <CleanLink
+          href="/tools/photo-studio"
+          className="p-4 rounded-2xl bg-[#11151D] border border-white/10 hover:border-amber-500/40 flex items-center justify-between gap-3 transition-all"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400 shrink-0">
+              <Wand2 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white">
+                {isEn ? "Photo Compression & Enhancement?" : "Kompres & Edit Foto?"}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {isEn
+                  ? "Moved to AI Photo Studio (quality export, resize, grading & AI upscale)."
+                  : "Dipindahkan ke AI Photo Studio (ekspor kualitas, resize, grading & AI upscale)."}
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-amber-400 shrink-0" />
+        </CleanLink>
+
+        <CleanLink
+          href="/tools/pdf"
+          className="p-4 rounded-2xl bg-[#11151D] border border-white/10 hover:border-amber-500/40 flex items-center justify-between gap-3 transition-all"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400 shrink-0">
+              <FileText className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white">
+                {isEn ? "PDF Conversion & Compression?" : "Konversi & Kompres PDF?"}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {isEn
+                  ? "Available in PDF Tools Suite (Image to PDF, PDF to Image, Compress, Protect)."
+                  : "Tersedia di PDF Tools Suite (Image to PDF, PDF to Image, Kompres, Protect)."}
+              </div>
+            </div>
+          </div>
+          <ArrowRight className="w-4 h-4 text-amber-400 shrink-0" />
+        </CleanLink>
+      </div>
+
       <ToolAnalyticsBar tool="convert" />
     </div>
   );
