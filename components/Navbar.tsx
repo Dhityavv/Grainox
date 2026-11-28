@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { Sparkles, Info, Menu, X, ArrowRightLeft, Download, Languages, FileText } from "lucide-react";
+import { Sparkles, Info, Menu, X, ArrowRightLeft, Download, Languages, FileText, Wand2 } from "lucide-react";
 import GrainoxLogo from "@/components/ui/GrainoxLogo";
 import CleanLink from "@/components/ui/CleanLink";
 import { useLanguage } from "@/lib/i18n";
@@ -44,6 +44,7 @@ export default function Navbar({ onOpenInfo }: NavbarProps) {
 
   const navLinks = [
     { href: "/", label: t.nav.home, exact: true },
+    { href: "/tools/photo-studio", label: "Photo Studio", icon: Wand2 },
     { href: "/tools/upscale", label: t.nav.upscaler, icon: Sparkles },
     { href: "/tools/downloader", label: t.nav.downloader, icon: Download },
     { href: "/tools/converter", label: t.nav.converter, icon: ArrowRightLeft },

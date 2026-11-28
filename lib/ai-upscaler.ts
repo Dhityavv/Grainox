@@ -1,119 +1,160 @@
 "use client";
 
+import {
+  getUpscaleModelById,
+  type AIModelDefinition,
+  type UpscaleModelId,
+} from "@/lib/studio/model-registry";
+import {
+  detectDeviceCapabilities,
+  resolveProcessingConfig,
+  type DeviceCapabilities,
+  type ProcessingProfile,
+} from "@/lib/studio/device-capabilities";
+
+export type { UpscaleModelId, ProcessingProfile };
+
 export interface UpscaleProgress {
   percent: number;
   stage: string;
+  currentTile?: number;
+  totalTiles?: number;
+}
+
+export interface UpscaleOptions {
+  scale?: 2 | 4;
+  modelId?: UpscaleModelId;
+  profile?: ProcessingProfile;
+  signal?: AbortSignal;
+  allowFallback?: boolean;
+  onProgress?: (progress: UpscaleProgress) => void;
 }
 
 export interface UpscaleResult {
-  dataUrl: string;
+  objectUrl: string;
   blob: Blob;
   width: number;
   height: number;
+  originalWidth: number;
+  originalHeight: number;
+  processedInputWidth: number;
+  processedInputHeight: number;
+  wasInputResized: boolean;
   sizeBytes: number;
   method: string;
+  backend: string;
+  modelId: UpscaleModelId;
+  modelDisplayName: string;
+  isFallback: boolean;
+  fallbackReason?: string;
+  durationMs: number;
 }
 
-// Global cached session instance to make multiple upscales instant
+const MODEL_CACHE_NAME = "grainox-ai-models-v2";
+
+let cachedOrt: any = null;
 let cachedSession: any = null;
-let cachedModelKey: string = "";
+let cachedModelUrl = "";
+let cachedBackend = "";
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) {
+    throw new DOMException("Upscale dibatalkan oleh pengguna.", "AbortError");
+  }
+}
 
 /**
- * Dynamically loads ONNX Runtime Web.
- * Uses jsDelivr CDN script with WebAssembly SIMD and WebGPU execution providers,
- * avoiding bundling issues and ensuring full mobile & desktop compatibility.
+ * Loads the single bundled ONNX Runtime Web version (matching package.json)
+ * and points WASM assets to self-hosted /ort/ files for offline & version consistency.
  */
 async function getOrt(): Promise<any> {
-  if (typeof window === "undefined") {
-    return await import("onnxruntime-web");
+  if (cachedOrt) return cachedOrt;
+
+  const ort = await import("onnxruntime-web");
+  if (ort?.env?.wasm) {
+    ort.env.wasm.wasmPaths = "/ort/";
+    // Single-threaded WASM avoids COOP/COEP header restrictions across browsers
+    ort.env.wasm.numThreads = 1;
   }
-
-  if ((window as any).ort) {
-    return (window as any).ort;
-  }
-
-  // Inject ONNX Runtime Web from verified CDN
-  await new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector('script[data-grainox-ort="true"]') as HTMLScriptElement;
-    if (existing) {
-      if ((window as any).ort) return resolve();
-      existing.addEventListener("load", () => resolve());
-      existing.addEventListener("error", reject);
-      return;
-    }
-
-    const script = document.createElement("script");
-    script.src = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.all.min.js";
-    script.dataset.grainoxOrt = "true";
-    script.async = true;
-    script.onload = () => {
-      const ort = (window as any).ort;
-      if (ort?.env?.wasm) {
-        ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
-        // Single thread avoids COOP/COEP header restrictions on mobile browsers
-        ort.env.wasm.numThreads = 1;
-      }
-      resolve();
-    };
-    script.onerror = async () => {
-      try {
-        // Fallback to npm package if CDN is unreachable
-        const mod = await import("onnxruntime-web");
-        (window as any).ort = mod;
-        if (mod?.env?.wasm) {
-          mod.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
-          mod.env.wasm.numThreads = 1;
-        }
-        resolve();
-      } catch (err) {
-        reject(err);
-      }
-    };
-    document.head.appendChild(script);
-  });
-
-  return (window as any).ort;
+  cachedOrt = ort;
+  return ort;
 }
 
 /**
- * Fetch model weights with persistent browser Cache API support.
+ * Explicitly release the active ONNX InferenceSession to free GPU/WASM memory.
+ */
+export async function releaseUpscalerSession(): Promise<void> {
+  if (cachedSession) {
+    try {
+      if (typeof cachedSession.release === "function") {
+        await cachedSession.release();
+      }
+    } catch (err) {
+      console.warn("Failed to release ONNX session:", err);
+    } finally {
+      cachedSession = null;
+      cachedModelUrl = "";
+      cachedBackend = "";
+    }
+  }
+}
+
+/**
+ * Fetch model weights with persistent Cache API support and size validation.
  */
 async function fetchModelWithCache(
-  modelUrl: string,
+  model: AIModelDefinition,
+  signal?: AbortSignal,
   onProgress?: (progress: UpscaleProgress) => void
 ): Promise<ArrayBuffer> {
-  const CACHE_NAME = "grainox-ai-models-v1";
+  throwIfAborted(signal);
 
   if (typeof window !== "undefined" && "caches" in window) {
     try {
-      const cache = await window.caches.open(CACHE_NAME);
-      const cached = await cache.match(modelUrl);
+      const cache = await window.caches.open(MODEL_CACHE_NAME);
+      const cached = await cache.match(model.url);
       if (cached) {
-        onProgress?.({ percent: 12, stage: "Memuat model AI dari cache perangkat..." });
-        return await cached.arrayBuffer();
+        const buf = await cached.arrayBuffer();
+        if (buf.byteLength > 100_000) {
+          onProgress?.({
+            percent: 12,
+            stage: `Memuat ${model.shortName} dari cache perangkat...`,
+          });
+          return buf;
+        }
+        await cache.delete(model.url);
       }
     } catch {
-      // safe fallback if Cache API is blocked in private browsing
+      // Safe fallback when Cache API is unavailable (e.g. private browsing)
     }
   }
 
-  onProgress?.({ percent: 5, stage: "Mengunduh model Neural Network..." });
-  const res = await fetch(modelUrl);
+  onProgress?.({
+    percent: 5,
+    stage: `Mengunduh model ${model.shortName} (${(model.modelSizeBytes / (1024 * 1024)).toFixed(1)} MB)...`,
+  });
+
+  const res = await fetch(model.url, { signal });
   if (!res.ok) {
-    throw new Error(`Gagal mengunduh model AI dari ${modelUrl}: ${res.statusText}`);
+    throw new Error(`Gagal mengunduh model ${model.displayName}: HTTP ${res.status}`);
   }
 
   const arrayBuffer = await res.arrayBuffer();
+  if (arrayBuffer.byteLength < 100_000) {
+    throw new Error(`File model ${model.displayName} tidak valid atau terpotong.`);
+  }
 
   if (typeof window !== "undefined" && "caches" in window) {
     try {
-      const cache = await window.caches.open(CACHE_NAME);
-      const cacheRes = new Response(arrayBuffer, {
-        headers: { "Content-Type": "application/octet-stream" },
-      });
-      await cache.put(modelUrl, cacheRes);
+      const cache = await window.caches.open(MODEL_CACHE_NAME);
+      await cache.put(
+        model.url,
+        new Response(arrayBuffer.slice(0), {
+          headers: { "Content-Type": "application/octet-stream" },
+        })
+      );
     } catch {
-      // safe ignore
+      // Ignore quota errors
     }
   }
 
@@ -121,56 +162,63 @@ async function fetchModelWithCache(
 }
 
 /**
- * Initialize or reuse an ONNX Inference Session.
- * On Desktop: Uses WebGPU hardware acceleration with WASM SIMD fallback.
- * On Mobile: Strictly uses WASM SIMD (single-threaded) to avoid mobile GPU driver crashes & zeroed black buffers.
+ * Initialize or reuse an ONNX InferenceSession, releasing any superseded session.
  */
 async function getInferenceSession(
-  modelUrl: string,
-  isMobile: boolean,
+  model: AIModelDefinition,
+  caps: DeviceCapabilities,
+  preferWebGPU: boolean,
+  signal?: AbortSignal,
   onProgress?: (progress: UpscaleProgress) => void
 ): Promise<{ session: any; ort: any; backend: string }> {
+  throwIfAborted(signal);
   const ort = await getOrt();
 
-  if (cachedSession && cachedModelKey === modelUrl) {
-    return { session: cachedSession, ort, backend: (cachedSession as any)._backend || "WASM" };
+  if (cachedSession && cachedModelUrl === model.url) {
+    return { session: cachedSession, ort, backend: cachedBackend || "WASM SIMD" };
   }
 
-  const modelBuffer = await fetchModelWithCache(modelUrl, onProgress);
-  onProgress?.({ percent: 15, stage: "Menginisialisasi Neural Engine..." });
+  // Release previous session before allocating a new model
+  await releaseUpscalerSession();
+
+  const modelBuffer = await fetchModelWithCache(model, signal, onProgress);
+  throwIfAborted(signal);
+
+  onProgress?.({ percent: 16, stage: `Menginisialisasi ${model.shortName}...` });
 
   let session: any = null;
-  let backend = "WASM";
+  let backend = "WASM SIMD";
 
-  // Check if WebGPU is available AND safe to use (Desktop only)
-  const canUseWebGPU = !isMobile && typeof navigator !== "undefined" && "gpu" in navigator;
-
-  if (canUseWebGPU) {
+  if (preferWebGPU && caps.hasWebGPU) {
     try {
-      onProgress?.({ percent: 18, stage: "Menguji akselerasi WebGPU hardware..." });
+      onProgress?.({ percent: 18, stage: "Mengaktifkan akselerasi WebGPU..." });
       session = await ort.InferenceSession.create(modelBuffer.slice(0), {
         executionProviders: ["webgpu"],
         graphOptimizationLevel: "all",
       });
-      backend = "WebGPU (Hardware Accelerated)";
+      backend = "WebGPU";
     } catch (gpuErr) {
-      console.warn("WebGPU initialization failed, falling back to WASM SIMD:", gpuErr);
+      console.warn("WebGPU session creation failed, falling back to WASM SIMD:", gpuErr);
       session = null;
     }
   }
 
   if (!session) {
+    if (!caps.hasWasm) {
+      throw new Error("WebAssembly tidak didukung oleh browser ini.");
+    }
+    throwIfAborted(signal);
     onProgress?.({ percent: 20, stage: "Mengaktifkan WASM SIMD Neural Engine..." });
     session = await ort.InferenceSession.create(modelBuffer, {
       executionProviders: ["wasm"],
       graphOptimizationLevel: "all",
     });
-    backend = "WebAssembly SIMD (Client-Side)";
+    backend = "WASM SIMD";
   }
 
-  session._backend = backend;
   cachedSession = session;
-  cachedModelKey = modelUrl;
+  cachedModelUrl = model.url;
+  cachedBackend = backend;
 
   return { session, ort, backend };
 }
@@ -189,39 +237,46 @@ function replicateTileBorders(
 ) {
   if (dstX === 0 && dstY === 0 && srcW === w && srcH === h) return;
 
-  // 1. Horizontal borders for valid rows
   for (let y = dstY; y < dstY + srcH; y++) {
     const rowOffset = y * w;
-    // Left border (0 .. dstX - 1)
     if (dstX > 0) {
       const srcIdx = (rowOffset + dstX) * 4;
-      const r = data[srcIdx], g = data[srcIdx + 1], b = data[srcIdx + 2], a = data[srcIdx + 3];
+      const r = data[srcIdx],
+        g = data[srcIdx + 1],
+        b = data[srcIdx + 2],
+        a = data[srcIdx + 3];
       for (let x = 0; x < dstX; x++) {
         const idx = (rowOffset + x) * 4;
-        data[idx] = r; data[idx + 1] = g; data[idx + 2] = b; data[idx + 3] = a;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = a;
       }
     }
-    // Right border (dstX + srcW .. w - 1)
     const rightEdge = dstX + srcW;
     if (rightEdge < w) {
       const srcIdx = (rowOffset + rightEdge - 1) * 4;
-      const r = data[srcIdx], g = data[srcIdx + 1], b = data[srcIdx + 2], a = data[srcIdx + 3];
+      const r = data[srcIdx],
+        g = data[srcIdx + 1],
+        b = data[srcIdx + 2],
+        a = data[srcIdx + 3];
       for (let x = rightEdge; x < w; x++) {
         const idx = (rowOffset + x) * 4;
-        data[idx] = r; data[idx + 1] = g; data[idx + 2] = b; data[idx + 3] = a;
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = a;
       }
     }
   }
 
-  // 2. Vertical borders
-  // Top rows (0 .. dstY - 1)
   if (dstY > 0) {
     const srcRowOffset = dstY * w * 4;
     for (let y = 0; y < dstY; y++) {
       data.set(data.subarray(srcRowOffset, srcRowOffset + w * 4), y * w * 4);
     }
   }
-  // Bottom rows (dstY + srcH .. h - 1)
+
   const bottomEdge = dstY + srcH;
   if (bottomEdge < h) {
     const srcRowOffset = (bottomEdge - 1) * w * 4;
@@ -231,89 +286,75 @@ function replicateTileBorders(
   }
 }
 
-/**
- * Convert RGBA Uint8ClampedArray to Float32Array in NCHW format [1, 3, H, W] normalized to [0, 1].
- */
 function rgbaToNchw(rgba: Uint8ClampedArray, w: number, h: number): Float32Array {
   const numPix = w * h;
   const out = new Float32Array(3 * numPix);
   for (let i = 0; i < numPix; i++) {
-    out[i] = rgba[i * 4] / 255.0; // Channel R
-    out[numPix + i] = rgba[i * 4 + 1] / 255.0; // Channel G
-    out[2 * numPix + i] = rgba[i * 4 + 2] / 255.0; // Channel B
+    out[i] = rgba[i * 4] / 255.0;
+    out[numPix + i] = rgba[i * 4 + 1] / 255.0;
+    out[2 * numPix + i] = rgba[i * 4 + 2] / 255.0;
   }
   return out;
 }
 
-/**
- * Convert Float32Array in NCHW format [1, 3, H, W] to RGBA Uint8ClampedArray [0, 255].
- * Guaranteed NaN and out-of-bounds safe: prevents black line and color inversion artifacts.
- */
 function nchwToRgba(nchw: Float32Array, w: number, h: number): Uint8ClampedArray {
   const numPix = w * h;
   const out = new Uint8ClampedArray(numPix * 4);
-  const chR = 0;
   const chG = numPix;
   const chB = 2 * numPix;
 
   for (let i = 0; i < numPix; i++) {
-    const r = nchw[chR + i];
+    const r = nchw[i];
     const g = nchw[chG + i];
     const b = nchw[chB + i];
 
-    out[i * 4] = isNaN(r) ? 128 : Math.max(0, Math.min(255, Math.round(r * 255)));
-    out[i * 4 + 1] = isNaN(g) ? 128 : Math.max(0, Math.min(255, Math.round(g * 255)));
-    out[i * 4 + 2] = isNaN(b) ? 128 : Math.max(0, Math.min(255, Math.round(b * 255)));
+    out[i * 4] = Number.isNaN(r) ? 128 : Math.max(0, Math.min(255, Math.round(r * 255)));
+    out[i * 4 + 1] = Number.isNaN(g) ? 128 : Math.max(0, Math.min(255, Math.round(g * 255)));
+    out[i * 4 + 2] = Number.isNaN(b) ? 128 : Math.max(0, Math.min(255, Math.round(b * 255)));
     out[i * 4 + 3] = 255;
   }
   return out;
 }
 
-/**
- * Execute 100% Client-Side Real-ESRGAN Super-Resolution using ONNX Runtime Web.
- * Fully optimized for mobile: 10x lighter compact neural network (2.49MB), 4 tiles max,
- * ~400ms per tile, eliminating black stripe artifacts and long freezes.
- */
 async function runClientOnnxUpscale(
   img: HTMLImageElement,
   scale: 2 | 4,
-  modelName: "ultrasharp-4x" | "digital-art-4x" | "remacri-4x",
+  model: AIModelDefinition,
+  profile: ProcessingProfile,
+  signal?: AbortSignal,
   onProgress?: (progress: UpscaleProgress) => void
-): Promise<{ canvas: HTMLCanvasElement; engine: string }> {
-  const isMobile =
-    typeof navigator !== "undefined" &&
-    (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-      (typeof window !== "undefined" && window.innerWidth < 768));
+): Promise<{
+  canvas: HTMLCanvasElement;
+  backend: string;
+  inputW: number;
+  inputH: number;
+  origW: number;
+  origH: number;
+  wasInputResized: boolean;
+}> {
+  const caps = await detectDeviceCapabilities();
+  const config = resolveProcessingConfig(caps, profile, model.modelSizeBytes);
 
-  const isAnime = modelName === "digital-art-4x";
+  const { session, ort, backend } = await getInferenceSession(
+    model,
+    caps,
+    config.preferWebGPU,
+    signal,
+    onProgress
+  );
 
-  // Model selection:
-  // On mobile: Real-ESRGAN Compact (realesr-animevideov3.onnx, 2.49MB) is 15x faster than RRDB models
-  // On desktop: Full Real-ESRGAN General x4v3 / Anime 6B
-  const modelUrl = isMobile
-    ? "/models/realesr-animevideov3.onnx"
-    : isAnime
-    ? "/models/realesr-anime-6b.onnx"
-    : "/models/realesr-general-x4v3.onnx";
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
 
-  // 1. Initialize Neural Session
-  const { session, ort, backend } = await getInferenceSession(modelUrl, isMobile, onProgress);
-
-  // 2. Prepare Source Dimensions
-  let origW = img.naturalWidth || img.width;
-  let origH = img.naturalHeight || img.height;
-
-  // Maximum input dimension tuned to device performance tier:
-  // - Mobile: 384px max input -> 1536px 4x Ultra HD output (only 2 to 4 tiles, 2-3 seconds total on phones!)
-  // - Desktop: 680px max input -> 2720px 4x QHD output
-  const maxInputDim = isMobile ? 384 : 680;
   let inputW = origW;
   let inputH = origH;
+  let wasInputResized = false;
 
-  if (origW > maxInputDim || origH > maxInputDim) {
-    const downscale = Math.min(maxInputDim / origW, maxInputDim / origH);
+  if (origW > config.maxInputDim || origH > config.maxInputDim) {
+    const downscale = Math.min(config.maxInputDim / origW, config.maxInputDim / origH);
     inputW = Math.max(64, Math.round(origW * downscale));
     inputH = Math.max(64, Math.round(origH * downscale));
+    wasInputResized = true;
   }
 
   const srcCanvas = document.createElement("canvas");
@@ -324,140 +365,157 @@ async function runClientOnnxUpscale(
   srcCtx.imageSmoothingQuality = "high";
   srcCtx.drawImage(img, 0, 0, inputW, inputH);
 
-  // 3. Destination 4x Canvas
-  const outW = inputW * 4;
-  const outH = inputH * 4;
+  const outW = inputW * model.outputScale;
+  const outH = inputH * model.outputScale;
   const destCanvas = document.createElement("canvas");
   destCanvas.width = outW;
   destCanvas.height = outH;
   const destCtx = destCanvas.getContext("2d")!;
 
-  // 4. Adaptive Tiling Configuration:
-  // Mobile: tileSize 192, pad 8 -> padded 208 (clean multiple of 16, exactly 2 to 4 tiles)
-  // Desktop: tileSize 240, pad 10 -> padded 260
-  const tileSize = isMobile ? 192 : 240;
-  const pad = isMobile ? 8 : 10;
-
-  let totalTiles = 0;
-  for (let y = 0; y < inputH; y += tileSize) {
-    for (let x = 0; x < inputW; x += tileSize) {
-      totalTiles++;
-    }
-  }
-
+  const { tileSize, pad } = config;
+  const cols = Math.ceil(inputW / tileSize);
+  const rows = Math.ceil(inputH / tileSize);
+  const totalTiles = cols * rows;
   let processedTiles = 0;
+
   onProgress?.({
     percent: 22,
-    stage: `Memulai Rekonstruksi AI (0/${totalTiles} Tile)...`,
+    stage: `Memulai ${model.shortName} (${backend}) — 0/${totalTiles} tile...`,
+    currentTile: 0,
+    totalTiles,
   });
 
   const tileCanvas = document.createElement("canvas");
   const tempPaddedCanvas = document.createElement("canvas");
 
-  for (let tileY = 0; tileY < inputH; tileY += tileSize) {
-    for (let tileX = 0; tileX < inputW; tileX += tileSize) {
-      const curW = Math.min(tileSize, inputW - tileX);
-      const curH = Math.min(tileSize, inputH - tileY);
+  try {
+    for (let tileY = 0; tileY < inputH; tileY += tileSize) {
+      for (let tileX = 0; tileX < inputW; tileX += tileSize) {
+        throwIfAborted(signal);
 
-      const x0 = tileX - pad;
-      const y0 = tileY - pad;
-      const x1 = tileX + curW + pad;
-      const y1 = tileY + curH + pad;
+        const curW = Math.min(tileSize, inputW - tileX);
+        const curH = Math.min(tileSize, inputH - tileY);
 
-      const paddedW = x1 - x0;
-      const paddedH = y1 - y0;
+        const x0 = tileX - pad;
+        const y0 = tileY - pad;
+        const x1 = tileX + curW + pad;
+        const y1 = tileY + curH + pad;
 
-      tileCanvas.width = paddedW;
-      tileCanvas.height = paddedH;
-      const tileCtx = tileCanvas.getContext("2d", { willReadFrequently: true })!;
+        const paddedW = x1 - x0;
+        const paddedH = y1 - y0;
 
-      // Crop valid portion
-      const validSrcX = Math.max(0, x0);
-      const validSrcY = Math.max(0, y0);
-      const validSrcRight = Math.min(inputW, x1);
-      const validSrcBottom = Math.min(inputH, y1);
-      const validSrcW = validSrcRight - validSrcX;
-      const validSrcH = validSrcBottom - validSrcY;
+        tileCanvas.width = paddedW;
+        tileCanvas.height = paddedH;
+        const tileCtx = tileCanvas.getContext("2d", { willReadFrequently: true })!;
 
-      const dstX = validSrcX - x0;
-      const dstY = validSrcY - y0;
+        const validSrcX = Math.max(0, x0);
+        const validSrcY = Math.max(0, y0);
+        const validSrcW = Math.min(inputW, x1) - validSrcX;
+        const validSrcH = Math.min(inputH, y1) - validSrcY;
 
-      tileCtx.drawImage(
-        srcCanvas,
-        validSrcX, validSrcY, validSrcW, validSrcH,
-        dstX, dstY, validSrcW, validSrcH
-      );
+        const dstX = validSrcX - x0;
+        const dstY = validSrcY - y0;
 
-      const tileImgData = tileCtx.getImageData(0, 0, paddedW, paddedH);
-      replicateTileBorders(tileImgData.data, paddedW, paddedH, dstX, dstY, validSrcW, validSrcH);
+        tileCtx.drawImage(
+          srcCanvas,
+          validSrcX,
+          validSrcY,
+          validSrcW,
+          validSrcH,
+          dstX,
+          dstY,
+          validSrcW,
+          validSrcH
+        );
 
-      // Create Float32 Tensor [1, 3, paddedH, paddedW]
-      const floatData = rgbaToNchw(tileImgData.data, paddedW, paddedH);
-      const inputTensor = new ort.Tensor("float32", floatData, [1, 3, paddedH, paddedW]);
+        const tileImgData = tileCtx.getImageData(0, 0, paddedW, paddedH);
+        replicateTileBorders(tileImgData.data, paddedW, paddedH, dstX, dstY, validSrcW, validSrcH);
 
-      // Execute Neural Inference with model-specific input/output names
-      const inputName = session.inputNames?.[0] || "input";
-      const outputName = session.outputNames?.[0] || "output";
-      const feeds: Record<string, any> = { [inputName]: inputTensor };
-      const results = await session.run(feeds);
-      const outputTensor = results[outputName] || results.output || results[Object.keys(results)[0]];
+        const floatData = rgbaToNchw(tileImgData.data, paddedW, paddedH);
+        let inputTensor: any = null;
+        let outputTensor: any = null;
 
-      // Safely read tensor buffer (async-safe for all execution providers)
-      let outputData: Float32Array;
-      if (outputTensor.getData && typeof outputTensor.getData === "function") {
-        outputData = (await outputTensor.getData()) as Float32Array;
-      } else if (outputTensor.data) {
-        outputData = outputTensor.data as Float32Array;
-      } else {
-        throw new Error("Output tensor buffer unavailable");
+        try {
+          inputTensor = new ort.Tensor("float32", floatData, [1, 3, paddedH, paddedW]);
+          const inputName = session.inputNames?.[0] || "input";
+          const outputName = session.outputNames?.[0] || "output";
+          const results = await session.run({ [inputName]: inputTensor });
+          outputTensor =
+            results[outputName] || results.output || results[Object.keys(results)[0]];
+
+          let outputData: Float32Array;
+          if (typeof outputTensor.getData === "function") {
+            outputData = (await outputTensor.getData()) as Float32Array;
+          } else if (outputTensor.data) {
+            outputData = outputTensor.data as Float32Array;
+          } else {
+            throw new Error("Buffer tensor output tidak tersedia.");
+          }
+
+          const tensorDims = outputTensor.dims || [
+            1,
+            3,
+            paddedH * model.outputScale,
+            paddedW * model.outputScale,
+          ];
+          const actualOutH = tensorDims[2] || paddedH * model.outputScale;
+          const actualOutW = tensorDims[3] || paddedW * model.outputScale;
+          const outRgba = nchwToRgba(outputData, actualOutW, actualOutH);
+
+          tempPaddedCanvas.width = actualOutW;
+          tempPaddedCanvas.height = actualOutH;
+          const tempPaddedCtx = tempPaddedCanvas.getContext("2d")!;
+          const tempPaddedImgData = tempPaddedCtx.createImageData(actualOutW, actualOutH);
+          tempPaddedImgData.data.set(outRgba);
+          tempPaddedCtx.putImageData(tempPaddedImgData, 0, 0);
+
+          const cropStartX = (tileX - x0) * model.outputScale;
+          const cropStartY = (tileY - y0) * model.outputScale;
+          const cropW = curW * model.outputScale;
+          const cropH = curH * model.outputScale;
+
+          destCtx.drawImage(
+            tempPaddedCanvas,
+            cropStartX,
+            cropStartY,
+            cropW,
+            cropH,
+            tileX * model.outputScale,
+            tileY * model.outputScale,
+            cropW,
+            cropH
+          );
+        } finally {
+          inputTensor?.dispose?.();
+          outputTensor?.dispose?.();
+        }
+
+        processedTiles++;
+        const percent = Math.min(94, Math.round(22 + (processedTiles / totalTiles) * 72));
+        onProgress?.({
+          percent,
+          stage: `${model.shortName} (${backend}): Tile ${processedTiles}/${totalTiles}`,
+          currentTile: processedTiles,
+          totalTiles,
+        });
+
+        await new Promise((r) => setTimeout(r, 8));
       }
-
-      // Check tensor dimensions
-      const tensorDims = outputTensor.dims || [1, 3, paddedH * 4, paddedW * 4];
-      const actualOutH = tensorDims[2] || paddedH * 4;
-      const actualOutW = tensorDims[3] || paddedW * 4;
-
-      const outRgba = nchwToRgba(outputData, actualOutW, actualOutH);
-
-      tempPaddedCanvas.width = actualOutW;
-      tempPaddedCanvas.height = actualOutH;
-      const tempPaddedCtx = tempPaddedCanvas.getContext("2d")!;
-      const tempPaddedImgData = tempPaddedCtx.createImageData(actualOutW, actualOutH);
-      tempPaddedImgData.data.set(outRgba);
-      tempPaddedCtx.putImageData(tempPaddedImgData, 0, 0);
-
-      // Crop out the padding borders and paint pristine center to destCanvas
-      const cropStartX = (tileX - x0) * 4;
-      const cropStartY = (tileY - y0) * 4;
-      const cropW = curW * 4;
-      const cropH = curH * 4;
-
-      destCtx.drawImage(
-        tempPaddedCanvas,
-        cropStartX, cropStartY, cropW, cropH,
-        tileX * 4, tileY * 4, cropW, cropH
-      );
-
-      processedTiles++;
-      const percent = Math.min(95, Math.round(22 + (processedTiles / totalTiles) * 72));
-      onProgress?.({
-        percent,
-        stage: isMobile
-          ? `Neural Super-Resolution Mobile: Tile ${processedTiles}/${totalTiles} (${percent}%)`
-          : isAnime
-          ? `Anime Line & Detail Inference: Tile ${processedTiles}/${totalTiles} (${percent}%)`
-          : `Neural Super-Resolution: Tile ${processedTiles}/${totalTiles} (${percent}%)`,
-      });
-
-      // Yield event loop so UI stays snappy and GC can clear tile memory
-      await new Promise((r) => setTimeout(r, 16));
     }
+  } finally {
+    // Release scratch canvas allocations
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
+    tileCanvas.width = 0;
+    tileCanvas.height = 0;
+    tempPaddedCanvas.width = 0;
+    tempPaddedCanvas.height = 0;
   }
 
-  // 5. Downscale to 2x if user requested 2x scale
   let finalCanvas = destCanvas;
   if (scale === 2) {
-    onProgress?.({ percent: 96, stage: "Menghasilkan supersampled 2X HD output..." });
+    throwIfAborted(signal);
+    onProgress?.({ percent: 96, stage: "Menghasilkan output supersampled 2x HD..." });
     const scale2Canvas = document.createElement("canvas");
     scale2Canvas.width = inputW * 2;
     scale2Canvas.height = inputH * 2;
@@ -465,46 +523,47 @@ async function runClientOnnxUpscale(
     scale2Ctx.imageSmoothingEnabled = true;
     scale2Ctx.imageSmoothingQuality = "high";
     scale2Ctx.drawImage(destCanvas, 0, 0, inputW * 2, inputH * 2);
+    destCanvas.width = 0;
+    destCanvas.height = 0;
     finalCanvas = scale2Canvas;
   }
 
-  const modelLabel = isMobile
-    ? "Real-ESRGAN Compact Mobile Engine"
-    : isAnime
-    ? "Real-ESRGAN Anime 6B (Upscayl)"
-    : modelName === "remacri-4x"
-    ? "Real-ESRGAN ReMacri"
-    : "Real-ESRGAN General x4v3";
-
   return {
     canvas: finalCanvas,
-    engine: `${modelLabel} (${backend})`,
+    backend,
+    inputW,
+    inputH,
+    origW,
+    origH,
+    wasInputResized,
   };
 }
 
 /**
- * Fallback WebGL / Canvas Shader Engine in case browser cannot load WebAssembly/ONNX.
- * Strictly clamps canvas to safe dimensions on mobile to prevent memory crashes.
+ * Non-AI fallback when ONNX/WASM/WebGPU fails.
+ * Explicitly labeled as non-neural Canvas Bicubic + Unsharp Mask.
  */
-function runFallbackShaderUpscale(
+function runNonAiCanvasFallback(
   img: HTMLImageElement,
   scale: 2 | 4,
-  isAnime: boolean,
-  isMobile: boolean
-): HTMLCanvasElement {
-  let origW = img.naturalWidth || img.width;
-  let origH = img.naturalHeight || img.height;
+  maxDim: number
+): { canvas: HTMLCanvasElement; inputW: number; inputH: number; wasInputResized: boolean } {
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
 
-  // Clamp source to avoid canvas OOM on mobile 12MP+ camera photos
-  const maxDim = isMobile ? 512 : 1024;
+  let inputW = origW;
+  let inputH = origH;
+  let wasInputResized = false;
+
   if (origW > maxDim || origH > maxDim) {
     const ratio = Math.min(maxDim / origW, maxDim / origH);
-    origW = Math.round(origW * ratio);
-    origH = Math.round(origH * ratio);
+    inputW = Math.round(origW * ratio);
+    inputH = Math.round(origH * ratio);
+    wasInputResized = true;
   }
 
-  const targetW = origW * scale;
-  const targetH = origH * scale;
+  const targetW = inputW * scale;
+  const targetH = inputH * scale;
 
   const canvas = document.createElement("canvas");
   canvas.width = targetW;
@@ -517,7 +576,7 @@ function runFallbackShaderUpscale(
   const imgData = ctx.getImageData(0, 0, targetW, targetH);
   const data = imgData.data;
   const copy = new Uint8ClampedArray(data);
-  const kernelWeight = isAnime ? 0.45 : 0.35;
+  const kernelWeight = 0.35;
 
   for (let y = 1; y < targetH - 1; y++) {
     for (let x = 1; x < targetW - 1; x++) {
@@ -529,7 +588,8 @@ function runFallbackShaderUpscale(
 
       for (let c = 0; c < 3; c++) {
         const centerVal = copy[idx + c];
-        const neighborAvg = (copy[up + c] + copy[down + c] + copy[left + c] + copy[right + c]) * 0.25;
+        const neighborAvg =
+          (copy[up + c] + copy[down + c] + copy[left + c] + copy[right + c]) * 0.25;
         const diff = centerVal - neighborAvg;
         data[idx + c] = Math.min(255, Math.max(0, centerVal + diff * kernelWeight));
       }
@@ -537,67 +597,127 @@ function runFallbackShaderUpscale(
   }
 
   ctx.putImageData(imgData, 0, 0);
-  return canvas;
+  return { canvas, inputW, inputH, wasInputResized };
 }
 
 /**
  * Main AI Image Upscaler entrypoint.
- * 100% Client-Side Real-ESRGAN Neural Network Inference via WebGPU/WASM.
  */
 export async function runAiUpscale(
   imageSrc: string,
-  scale: 2 | 4,
-  modelName: "ultrasharp-4x" | "digital-art-4x" | "remacri-4x" = "ultrasharp-4x",
-  onProgress?: (progress: UpscaleProgress) => void
+  options: UpscaleOptions = {}
 ): Promise<UpscaleResult> {
-  const isAnime = modelName === "digital-art-4x";
-  const isMobile =
-    typeof navigator !== "undefined" &&
-    (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-      (typeof window !== "undefined" && window.innerWidth < 768));
+  const {
+    scale = 4,
+    modelId = "realesr-general-x4v3",
+    profile = "auto",
+    signal,
+    allowFallback = true,
+    onProgress,
+  } = options;
 
-  onProgress?.({ percent: 2, stage: "Memuat gambar & menginisialisasi AI..." });
+  const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const model = getUpscaleModelById(modelId);
 
-  // 1. Load Image
+  throwIfAborted(signal);
+  onProgress?.({ percent: 2, stage: "Memuat gambar & memeriksa kemampuan perangkat..." });
+
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.src = imageSrc;
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
-    img.onerror = () => reject(new Error("Gagal membaca file gambar"));
+    img.onerror = () => reject(new Error("Gagal membaca file gambar."));
   });
+
+  throwIfAborted(signal);
+
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
 
   let processedCanvas: HTMLCanvasElement;
   let engineMethod: string;
+  let backend: string;
+  let inputW = origW;
+  let inputH = origH;
+  let wasInputResized = false;
+  let isFallback = false;
+  let fallbackReason: string | undefined;
 
-  // 2. Try Client-Side Real-ESRGAN Neural Inference
   try {
-    const res = await runClientOnnxUpscale(img, scale, modelName, onProgress);
+    const res = await runClientOnnxUpscale(img, scale, model, profile, signal, onProgress);
     processedCanvas = res.canvas;
-    engineMethod = res.engine;
-  } catch (onnxErr) {
-    console.warn("Client ONNX inference failed, using hardware shader fallback:", onnxErr);
-    onProgress?.({ percent: 70, stage: "Menerapkan restorasi kontur & gradien..." });
-    processedCanvas = runFallbackShaderUpscale(img, scale, isAnime, isMobile);
-    engineMethod = isAnime ? "Grainox Anime Line Refiner" : "Grainox CAS Super-Resolution";
+    backend = res.backend;
+    inputW = res.inputW;
+    inputH = res.inputH;
+    wasInputResized = res.wasInputResized;
+    engineMethod = `${model.displayName} (${backend})`;
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw err;
+    }
+    if (!allowFallback) {
+      throw err;
+    }
+
+    const reason = err?.message || "Inference neural gagal dijalankan di perangkat ini.";
+    console.warn("Neural ONNX inference failed, using non-AI canvas fallback:", err);
+    onProgress?.({
+      percent: 70,
+      stage: "Neural engine gagal — menjalankan fallback Non-AI (Bicubic + Sharpen)...",
+    });
+
+    const fallback = runNonAiCanvasFallback(img, scale, 1024);
+    processedCanvas = fallback.canvas;
+    inputW = fallback.inputW;
+    inputH = fallback.inputH;
+    wasInputResized = fallback.wasInputResized;
+    backend = "Canvas 2D (Non-AI)";
+    engineMethod = "Non-AI Fallback (Canvas Bicubic + Unsharp Mask)";
+    isFallback = true;
+    fallbackReason = reason;
   }
 
-  // 3. Encode final output image
-  onProgress?.({ percent: 98, stage: "Meng-encode output Full HD / 4K..." });
+  throwIfAborted(signal);
+  onProgress?.({ percent: 98, stage: "Meng-encode hasil akhir PNG..." });
 
-  const finalDataUrl = processedCanvas.toDataURL("image/png");
-  const finalBlob = await new Promise<Blob>((resolve) => {
-    processedCanvas.toBlob((b) => resolve(b || new Blob()), "image/png", 1.0);
+  const finalBlob = await new Promise<Blob>((resolve, reject) => {
+    processedCanvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error("Gagal meng-encode output PNG."))),
+      "image/png",
+      1.0
+    );
   });
+
+  const outW = processedCanvas.width;
+  const outH = processedCanvas.height;
+  processedCanvas.width = 0;
+  processedCanvas.height = 0;
+
+  const objectUrl = URL.createObjectURL(finalBlob);
+  const durationMs = Math.round(
+    (typeof performance !== "undefined" ? performance.now() : Date.now()) - startTime
+  );
 
   onProgress?.({ percent: 100, stage: "Selesai!" });
 
   return {
-    dataUrl: finalDataUrl,
+    objectUrl,
     blob: finalBlob,
-    width: processedCanvas.width,
-    height: processedCanvas.height,
+    width: outW,
+    height: outH,
+    originalWidth: origW,
+    originalHeight: origH,
+    processedInputWidth: inputW,
+    processedInputHeight: inputH,
+    wasInputResized,
     sizeBytes: finalBlob.size,
     method: engineMethod,
+    backend,
+    modelId: model.id,
+    modelDisplayName: model.displayName,
+    isFallback,
+    fallbackReason,
+    durationMs,
   };
 }

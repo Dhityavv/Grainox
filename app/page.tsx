@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Zap,
   FileText,
+  Wand2,
 } from "lucide-react";
 import BeforeAfterSlider from "@/components/BeforeAfterSlider";
 import Button from "@/components/ui/Button";
@@ -299,6 +300,36 @@ export default function HomePage() {
               rightIcon={<ArrowRight className="w-4 h-4 text-amber-400" />}
             >
               {t.bento.openPdf}
+            </Button>
+          </div>
+
+          {/* Card 5: AI Photo Studio (12 Cols) */}
+          <div className="card-anim lg:col-span-12 clean-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+                  <Wand2 className="w-4 h-4" />
+                </div>
+                <h3 className="text-lg font-bold text-white tracking-tight">
+                  AI Photo Studio
+                </h3>
+                <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                  New Studio
+                </span>
+              </div>
+              <p className="text-sm text-slate-300 max-w-2xl leading-relaxed font-normal">
+                Non-destructive local photo studio with 34 smart templates, localized region masks (Sky, Moon, Face, Subject), natural-language prompt editing, color grading, and full-res export.
+              </p>
+            </div>
+
+            <Button
+              href="/tools/photo-studio"
+              variant="primary"
+              size="md"
+              className="w-full sm:w-auto shrink-0 justify-center font-semibold text-sm px-6"
+              rightIcon={<ArrowRight className="w-4 h-4" />}
+            >
+              Open Photo Studio
             </Button>
           </div>
         </div>

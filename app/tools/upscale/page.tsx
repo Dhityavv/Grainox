@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   Sparkles,
   Upload,
@@ -11,6 +11,9 @@ import {
   Zap,
   RefreshCw,
   Sliders,
+  AlertTriangle,
+  XCircle,
+  Gauge,
 } from "lucide-react";
 import BeforeAfterSlider from "@/components/BeforeAfterSlider";
 import Button from "@/components/ui/Button";
@@ -18,28 +21,42 @@ import CleanLink from "@/components/ui/CleanLink";
 import ShimmerButton from "@/components/ui/ShimmerButton";
 import BorderBeam from "@/components/ui/BorderBeam";
 import ToolAnalyticsBar from "@/components/analytics/ToolAnalyticsBar";
-import { runAiUpscale, type UpscaleProgress } from "@/lib/ai-upscaler";
+import {
+  runAiUpscale,
+  releaseUpscalerSession,
+  type UpscaleProgress,
+  type UpscaleModelId,
+  type ProcessingProfile,
+} from "@/lib/ai-upscaler";
+import {
+  detectDeviceCapabilities,
+  type DeviceCapabilities,
+} from "@/lib/studio/device-capabilities";
+import { MODEL_REGISTRY } from "@/lib/studio/model-registry";
 import { recordToolUsage } from "@/lib/stats-service";
 import { useLanguage } from "@/lib/i18n";
 
 export default function UpscalePage() {
   const { t, lang } = useLanguage();
   const [scale, setScale] = useState<2 | 4>(4);
-  const [selectedModel, setSelectedModel] = useState<"ultrasharp-4x" | "digital-art-4x" | "remacri-4x">("ultrasharp-4x");
+  const [selectedModel, setSelectedModel] = useState<UpscaleModelId>("realesr-general-x4v3");
+  const [profile, setProfile] = useState<ProcessingProfile>("auto");
+  const [deviceCaps, setDeviceCaps] = useState<DeviceCapabilities | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState<UpscaleProgress | null>(null);
   const [hasResult, setHasResult] = useState(false);
   const [isDownloaded, setIsDownloaded] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Switch confirmation state (when upscale already completed)
   const [pendingSwitch, setPendingSwitch] = useState<{
     type: "model" | "scale";
-    targetModel?: "ultrasharp-4x" | "digital-art-4x" | "remacri-4x";
+    targetModel?: UpscaleModelId;
     targetScale?: 2 | 4;
   } | null>(null);
 
-  // Image states
+  // Image states (stored as Object URLs to avoid duplicating base64 strings)
   const [beforeImg, setBeforeImg] = useState<string | null>(null);
   const [afterImg, setAfterImg] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string | null>(null);
@@ -52,37 +69,71 @@ export default function UpscalePage() {
     height: number;
     sizeMb: string;
     engine: string;
+    isFallback: boolean;
+    fallbackReason?: string;
+    wasInputResized: boolean;
+    processedInputWidth: number;
+    processedInputHeight: number;
+    durationMs: number;
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const beforeUrlRef = useRef<string | null>(null);
+  const afterUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    detectDeviceCapabilities().then(setDeviceCaps).catch(() => {});
+    return () => {
+      abortControllerRef.current?.abort();
+      if (beforeUrlRef.current) URL.revokeObjectURL(beforeUrlRef.current);
+      if (afterUrlRef.current) URL.revokeObjectURL(afterUrlRef.current);
+      releaseUpscalerSession().catch(() => {});
+    };
+  }, []);
 
   const modelOptions = [
     {
-      id: "ultrasharp-4x" as const,
-      name: t.tools.upscale.models.ultrasharp.name,
-      badge: t.tools.upscale.models.ultrasharp.badge,
-      tagline: t.tools.upscale.models.ultrasharp.tagline,
-      desc: t.tools.upscale.models.ultrasharp.desc,
+      id: "realesr-general-x4v3" as const,
+      name: t.tools.upscale.models.general.name,
+      badge: t.tools.upscale.models.general.badge,
+      tagline: t.tools.upscale.models.general.tagline,
+      desc: t.tools.upscale.models.general.desc,
     },
     {
-      id: "digital-art-4x" as const,
-      name: t.tools.upscale.models.digitalArt.name,
-      badge: t.tools.upscale.models.digitalArt.badge,
-      tagline: t.tools.upscale.models.digitalArt.tagline,
-      desc: t.tools.upscale.models.digitalArt.desc,
+      id: "realesr-anime-6b" as const,
+      name: t.tools.upscale.models.anime6b.name,
+      badge: t.tools.upscale.models.anime6b.badge,
+      tagline: t.tools.upscale.models.anime6b.tagline,
+      desc: t.tools.upscale.models.anime6b.desc,
     },
     {
-      id: "remacri-4x" as const,
-      name: t.tools.upscale.models.remacri.name,
-      badge: t.tools.upscale.models.remacri.badge,
-      tagline: t.tools.upscale.models.remacri.tagline,
-      desc: t.tools.upscale.models.remacri.desc,
+      id: "realesr-animevideov3" as const,
+      name: t.tools.upscale.models.compact.name,
+      badge: t.tools.upscale.models.compact.badge,
+      tagline: t.tools.upscale.models.compact.tagline,
+      desc: t.tools.upscale.models.compact.desc,
     },
   ];
 
-  const handleProcessFile = (file: File) => {
-    if (!file.type.startsWith("image/")) return;
+  const revokeAfterUrl = () => {
+    if (afterUrlRef.current && afterUrlRef.current !== beforeUrlRef.current) {
+      URL.revokeObjectURL(afterUrlRef.current);
+    }
+    afterUrlRef.current = null;
+  };
 
+  const handleProcessFile = (file: File) => {
+    if (!file.type.startsWith("image/")) {
+      setErrorMsg(
+        lang === "id"
+          ? "Format file tidak didukung. Pilih gambar JPG, PNG, atau WEBP."
+          : "Unsupported file format. Please choose a JPG, PNG, or WEBP image."
+      );
+      return;
+    }
+
+    setErrorMsg(null);
     setImageName(file.name);
     setImageSizeKb((file.size / 1024).toFixed(1));
     setHasResult(false);
@@ -90,22 +141,29 @@ export default function UpscalePage() {
     setDownloadUrl(null);
     setResultMeta(null);
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
-      setBeforeImg(dataUrl);
-      setAfterImg(dataUrl);
+    if (beforeUrlRef.current) URL.revokeObjectURL(beforeUrlRef.current);
+    revokeAfterUrl();
 
-      const img = new Image();
-      img.src = dataUrl;
-      img.onload = () => {
-        if (img.naturalWidth && img.naturalHeight) {
-          setOrigDimensions({ width: img.naturalWidth, height: img.naturalHeight });
-          setCurrentAspectRatio(img.naturalWidth / img.naturalHeight);
-        }
-      };
+    const objUrl = URL.createObjectURL(file);
+    beforeUrlRef.current = objUrl;
+    setBeforeImg(objUrl);
+    setAfterImg(objUrl);
+
+    const img = new Image();
+    img.src = objUrl;
+    img.onload = () => {
+      if (img.naturalWidth && img.naturalHeight) {
+        setOrigDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+        setCurrentAspectRatio(img.naturalWidth / img.naturalHeight);
+      }
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      setErrorMsg(
+        lang === "id"
+          ? "Gagal mendekode file gambar. Pastikan file tidak rusak."
+          : "Failed to decode image file. Please verify the file is valid."
+      );
+    };
   };
 
   const handleCustomUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -114,6 +172,11 @@ export default function UpscalePage() {
   };
 
   const handleResetImage = () => {
+    abortControllerRef.current?.abort();
+    if (beforeUrlRef.current) URL.revokeObjectURL(beforeUrlRef.current);
+    beforeUrlRef.current = null;
+    revokeAfterUrl();
+
     setBeforeImg(null);
     setAfterImg(null);
     setImageName(null);
@@ -124,40 +187,86 @@ export default function UpscalePage() {
     setIsDownloaded(false);
     setDownloadUrl(null);
     setResultMeta(null);
+    setErrorMsg(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  const handleCancelUpscale = () => {
+    abortControllerRef.current?.abort();
+  };
+
   const handleStartUpscale = async (
-    targetModel: "ultrasharp-4x" | "digital-art-4x" | "remacri-4x" = selectedModel,
+    targetModel: UpscaleModelId = selectedModel,
     targetScale: 2 | 4 = scale
   ) => {
     if (!beforeImg) return;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setErrorMsg(null);
     setIsProcessing(true);
     setIsDownloaded(false);
     setResultMeta(null);
-    setProgress({ percent: 1, stage: `Initializing ${targetModel.toUpperCase()} Engine...` });
+    setProgress({
+      percent: 1,
+      stage: `Initializing ${MODEL_REGISTRY[targetModel].shortName}...`,
+    });
 
     try {
-      const res = await runAiUpscale(beforeImg, targetScale, targetModel, (p) => setProgress(p));
-      setAfterImg(res.dataUrl);
-      setDownloadUrl(res.dataUrl);
+      const res = await runAiUpscale(beforeImg, {
+        scale: targetScale,
+        modelId: targetModel,
+        profile,
+        signal: controller.signal,
+        allowFallback: true,
+        onProgress: (p) => setProgress(p),
+      });
+
+      revokeAfterUrl();
+      afterUrlRef.current = res.objectUrl;
+      setAfterImg(res.objectUrl);
+      setDownloadUrl(res.objectUrl);
       setResultMeta({
         width: res.width,
         height: res.height,
         sizeMb: (res.sizeBytes / (1024 * 1024)).toFixed(2),
         engine: res.method,
+        isFallback: res.isFallback,
+        fallbackReason: res.fallbackReason,
+        wasInputResized: res.wasInputResized,
+        processedInputWidth: res.processedInputWidth,
+        processedInputHeight: res.processedInputHeight,
+        durationMs: res.durationMs,
       });
       setHasResult(true);
       recordToolUsage("upscale");
-    } catch (err) {
-      console.error("Upscale failed:", err);
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        setErrorMsg(
+          lang === "id"
+            ? "Proses upscale dibatalkan."
+            : "Upscale processing was cancelled."
+        );
+      } else {
+        console.error("Upscale failed:", err);
+        setErrorMsg(
+          err?.message ||
+            (lang === "id"
+              ? "Gagal memproses gambar. Coba profil 'Fast' atau model Compact."
+              : "Failed to process image. Try the 'Fast' profile or Compact model.")
+        );
+      }
     } finally {
       setIsProcessing(false);
       setProgress(null);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
   };
 
-  const requestModelChange = (modelId: "ultrasharp-4x" | "digital-art-4x" | "remacri-4x") => {
+  const requestModelChange = (modelId: UpscaleModelId) => {
     if (isProcessing || modelId === selectedModel) return;
 
     if (hasResult) {
@@ -219,7 +328,7 @@ export default function UpscalePage() {
       {/* Header Area */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div>
-          <div className="flex items-center gap-2 mb-0.5">
+          <div className="flex items-center gap-2 mb-0.5 flex-wrap">
             <span className="p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400">
               <Sparkles className="w-4 h-4" />
             </span>
@@ -227,7 +336,11 @@ export default function UpscalePage() {
               {t.tools.upscale.title}
             </h1>
             <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
-              {t.tools.upscale.badge}
+              {deviceCaps
+                ? deviceCaps.hasWebGPU
+                  ? "WebGPU Ready"
+                  : "WASM SIMD"
+                : t.tools.upscale.badge}
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl font-normal">
@@ -235,11 +348,10 @@ export default function UpscalePage() {
           </p>
         </div>
 
-        {/* Hidden File Input */}
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept="image/jpeg,image/png,image/webp,image/*"
           className="hidden"
           onChange={handleCustomUpload}
         />
@@ -249,6 +361,7 @@ export default function UpscalePage() {
             variant="outline"
             size="sm"
             onClick={() => fileInputRef.current?.click()}
+            disabled={isProcessing}
             className="w-full sm:w-auto justify-center h-8 text-xs shrink-0 border-white/10 hover:border-amber-400/50"
             leftIcon={<Upload className="w-3.5 h-3.5 text-amber-400" />}
           >
@@ -261,9 +374,7 @@ export default function UpscalePage() {
       <div
         onDragOver={(e) => {
           e.preventDefault();
-          if (!isDragging) {
-            setIsDragging(true);
-          }
+          if (!isDragging) setIsDragging(true);
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node)) {
@@ -283,44 +394,67 @@ export default function UpscalePage() {
         }`}
       >
         <BorderBeam size={320} duration={10} colorFrom="#F59E0B" colorTo="#FEF08A" />
-        {/* Model AI Selector & Scale Controls (Streamlined Bar) */}
+
+        {/* Model AI Selector, Scale & Processing Profile Controls */}
         <div className="space-y-2.5 pb-3 border-b border-white/[0.08]">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
               <Sliders className="w-3.5 h-3.5 text-amber-400" /> {t.tools.upscale.modelSelect}
             </span>
 
-            {/* Scale Target Toggle (2x vs 4x) */}
-            <div className="flex items-center gap-1.5 self-start sm:self-auto bg-[#0B0E14] p-1 rounded-xl border border-white/[0.12]">
-              <span className="text-xs text-slate-400 px-2 font-medium">{t.tools.upscale.scaleLabel}</span>
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => requestScaleChange(2)}
-                className={`chip-pop px-2.5 py-0.5 rounded-lg text-xs font-semibold transition-all ${
-                  scale === 2
-                    ? "bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20"
-                    : "text-slate-300 hover:text-white hover:bg-white/5"
-                } ${isProcessing ? "opacity-50 cursor-not-allowed" : ""}`}
-              >
-                {t.tools.upscale.scale2x}
-              </button>
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => requestScaleChange(4)}
-                className={`chip-pop px-2.5 py-0.5 rounded-lg text-xs font-semibold transition-all ${
-                  scale === 4
-                    ? "bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20"
-                    : "text-slate-300 hover:text-white hover:bg-white/5"
-                } ${isProcessing ? "opacity-50 cursor-not-allowed" : ""}`}
-              >
-                {t.tools.upscale.scale4x}
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Processing Profile Selector */}
+              <div className="flex items-center gap-1 bg-[#0B0E14] p-1 rounded-xl border border-white/[0.12]">
+                <Gauge className="w-3 h-3 text-slate-400 ml-1.5" />
+                {(["auto", "quality", "balanced", "fast"] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => setProfile(p)}
+                    className={`px-2 py-0.5 rounded-lg text-[11px] font-medium capitalize transition-all ${
+                      profile === p
+                        ? "bg-white/15 text-white"
+                        : "text-slate-400 hover:text-white hover:bg-white/5"
+                    } ${isProcessing ? "opacity-50 cursor-not-allowed" : ""}`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+
+              {/* Scale Target Toggle (2x vs 4x) */}
+              <div className="flex items-center gap-1.5 bg-[#0B0E14] p-1 rounded-xl border border-white/[0.12]">
+                <span className="text-xs text-slate-400 px-2 font-medium">{t.tools.upscale.scaleLabel}</span>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => requestScaleChange(2)}
+                  className={`chip-pop px-2.5 py-0.5 rounded-lg text-xs font-semibold transition-all ${
+                    scale === 2
+                      ? "bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20"
+                      : "text-slate-300 hover:text-white hover:bg-white/5"
+                  } ${isProcessing ? "opacity-50 cursor-not-allowed" : ""}`}
+                >
+                  {t.tools.upscale.scale2x}
+                </button>
+                <button
+                  type="button"
+                  disabled={isProcessing}
+                  onClick={() => requestScaleChange(4)}
+                  className={`chip-pop px-2.5 py-0.5 rounded-lg text-xs font-semibold transition-all ${
+                    scale === 4
+                      ? "bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/20"
+                      : "text-slate-300 hover:text-white hover:bg-white/5"
+                  } ${isProcessing ? "opacity-50 cursor-not-allowed" : ""}`}
+                >
+                  {t.tools.upscale.scale4x}
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* 3 Model Cards Segmented Buttons */}
+          {/* 3 Real Model Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {modelOptions.map((m) => {
               const active = selectedModel === m.id;
@@ -336,11 +470,11 @@ export default function UpscalePage() {
                       : "border-white/[0.08] bg-[#0E1219] hover:border-white/20 hover:bg-[#141A24] text-slate-300"
                   } ${isProcessing ? "opacity-50 cursor-not-allowed" : ""}`}
                 >
-                  <div className="flex items-center justify-between mb-0.5">
+                  <div className="flex items-center justify-between gap-1 mb-0.5">
                     <span className={`text-xs font-mono font-bold ${active ? "text-amber-400" : "text-white"}`}>
                       {m.name}
                     </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-white/[0.08] text-slate-200 border border-white/10">
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-white/[0.08] text-slate-200 border border-white/10 shrink-0">
                       {m.badge}
                     </span>
                   </div>
@@ -353,6 +487,53 @@ export default function UpscalePage() {
           </div>
         </div>
 
+        {/* Error Banner */}
+        {errorMsg && (
+          <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+            {beforeImg && !isProcessing && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleStartUpscale()}
+                className="h-7 text-[11px] border-red-400/40 text-red-200 hover:bg-red-500/20 shrink-0"
+              >
+                {lang === "id" ? "Coba Lagi" : "Retry"}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* Honest Non-AI Fallback Notice */}
+        {resultMeta?.isFallback && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-amber-300">
+                  {lang === "id"
+                    ? "Mode Fallback Non-AI Digunakan (Bukan Neural Super-Resolution)"
+                    : "Non-AI Fallback Used (Not Neural Super-Resolution)"}
+                </p>
+                <p className="text-[11px] text-amber-200/80">
+                  {resultMeta.fallbackReason}
+                </p>
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleStartUpscale()}
+              className="h-7 text-[11px] border-amber-400/40 text-amber-200 hover:bg-amber-500/20 shrink-0"
+            >
+              {lang === "id" ? "Coba Neural Lagi" : "Retry Neural"}
+            </Button>
+          </div>
+        )}
+
         {/* Current File Tag & Result Stats Bar */}
         {beforeImg && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-xs font-mono">
@@ -361,15 +542,30 @@ export default function UpscalePage() {
               <span className="text-slate-400 shrink-0">{t.tools.upscale.inputLabel}</span>
               <span className="text-white font-medium truncate max-w-[200px] sm:max-w-xs">{imageName}</span>
               {origDimensions && (
-                <span className="text-slate-400 shrink-0">({origDimensions.width}×{origDimensions.height} px • {imageSizeKb} KB)</span>
+                <span className="text-slate-400 shrink-0">
+                  ({origDimensions.width}×{origDimensions.height} px • {imageSizeKb} KB)
+                </span>
               )}
             </div>
 
             {resultMeta && (
-              <div className="text-emerald-400 font-bold flex items-center gap-1.5 shrink-0">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
-                <span>{t.tools.upscale.resultLabel} {resultMeta.width} × {resultMeta.height} px ({resultMeta.sizeMb} MB)</span>
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-[10px] text-emerald-300 border border-emerald-500/30">
+              <div
+                className={`font-bold flex flex-wrap items-center gap-1.5 shrink-0 ${
+                  resultMeta.isFallback ? "text-amber-300" : "text-emerald-400"
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {t.tools.upscale.resultLabel} {resultMeta.width} × {resultMeta.height} px ({resultMeta.sizeMb} MB •{" "}
+                  {(resultMeta.durationMs / 1000).toFixed(1)}s)
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                    resultMeta.isFallback
+                      ? "bg-amber-500/20 text-amber-200 border-amber-500/30"
+                      : "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                  }`}
+                >
                   {resultMeta.engine}
                 </span>
               </div>
@@ -377,14 +573,23 @@ export default function UpscalePage() {
           </div>
         )}
 
+        {resultMeta?.wasInputResized && (
+          <p className="text-[11px] font-mono text-slate-400 px-1">
+            {lang === "id"
+              ? `Catatan: Input disesuaikan ke ${resultMeta.processedInputWidth}×${resultMeta.processedInputHeight} px agar aman untuk memori profil "${profile}". Pilih profil "quality" untuk batas resolusi lebih tinggi.`
+              : `Note: Input was scaled to ${resultMeta.processedInputWidth}×${resultMeta.processedInputHeight} px for "${profile}" memory safety. Select "quality" profile for higher input limits.`}
+          </p>
+        )}
+
         {/* Real-time Progress Bar */}
         {isProcessing && progress && (
           <div className="p-3 rounded-xl bg-[#0E1219] border border-amber-500/30 space-y-2">
-            <div className="flex items-center justify-between text-xs font-mono">
-              <span className="text-amber-400 font-bold flex items-center gap-2">
-                <Cpu className="w-4 h-4 animate-spin" /> {progress.stage}
+            <div className="flex items-center justify-between text-xs font-mono gap-2">
+              <span className="text-amber-400 font-bold flex items-center gap-2 truncate">
+                <Cpu className="w-4 h-4 animate-spin shrink-0" />
+                <span className="truncate">{progress.stage}</span>
               </span>
-              <span className="text-white font-bold bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30">
+              <span className="text-white font-bold bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 shrink-0">
                 {progress.percent}%
               </span>
             </div>
@@ -399,10 +604,8 @@ export default function UpscalePage() {
 
         {/* Stage Viewport with Studio Grid */}
         <div className="w-full h-[260px] xs:h-[300px] sm:h-[360px] rounded-xl bg-[#080A0E] border border-white/[0.12] relative flex items-center justify-center p-2 overflow-hidden shadow-inner studio-grid">
-          {/* Subtle studio grid pattern overlay */}
           <div className="absolute inset-0 bg-[radial-gradient(#263142_1px,transparent_1px)] [background-size:18px_18px] opacity-40 pointer-events-none" />
 
-          {/* 1. Direct Drag & Drop View */}
           {!beforeImg ? (
             <div
               className={`w-full h-full rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-4 text-center transition-all select-none ${
@@ -448,16 +651,20 @@ export default function UpscalePage() {
               </div>
             </div>
           ) : hasResult && afterImg ? (
-            /* 2. Before / After Interactive Comparison Slider */
             <BeforeAfterSlider
               beforeImage={beforeImg}
               afterImage={afterImg}
               aspectRatioProp={currentAspectRatio}
               beforeLabel={t.tools.upscale.compareOriginal}
-              afterLabel={`${t.tools.upscale.compareEnhanced} (${scale}x HD)`}
+              afterLabel={
+                resultMeta?.isFallback
+                  ? lang === "id"
+                    ? "Fallback Non-AI"
+                    : "Non-AI Fallback"
+                  : `${t.tools.upscale.compareEnhanced} (${scale}x HD)`
+              }
             />
           ) : (
-            /* 3. Original Preview Stage Before Processing */
             <div
               style={{
                 aspectRatio: currentAspectRatio ? `${currentAspectRatio}` : undefined,
@@ -478,7 +685,6 @@ export default function UpscalePage() {
             </div>
           )}
 
-          {/* Active Drag Overlay */}
           {beforeImg && isDragging && (
             <div className="absolute inset-0 z-30 bg-[#080A0E]/90 backdrop-blur-sm flex flex-col items-center justify-center gap-2 border-2 border-dashed border-amber-400 rounded-xl m-2 pointer-events-none">
               <div className="w-12 h-12 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center font-bold animate-bounce shadow-xl">
@@ -490,19 +696,30 @@ export default function UpscalePage() {
           )}
         </div>
 
-        {/* Action Controls Bar - Only show when an image is loaded */}
+        {/* Action Controls Bar */}
         {beforeImg && (
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1 animate-in fade-in duration-200">
             {isProcessing ? (
-              <Button
-                variant="primary"
-                size="md"
-                className="w-full sm:flex-1 justify-center h-11 text-xs sm:text-sm font-bold shadow-lg shadow-amber-500/20"
-                isLoading={true}
-                leftIcon={<Zap className="w-4 h-4" />}
-              >
-                {t.tools.upscale.processing}
-              </Button>
+              <>
+                <Button
+                  variant="primary"
+                  size="md"
+                  className="w-full sm:flex-1 justify-center h-11 text-xs sm:text-sm font-bold shadow-lg shadow-amber-500/20"
+                  isLoading={true}
+                  leftIcon={<Zap className="w-4 h-4" />}
+                >
+                  {t.tools.upscale.processing}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="md"
+                  onClick={handleCancelUpscale}
+                  className="w-full sm:w-auto justify-center h-11 text-xs text-red-300 border-red-500/30 hover:bg-red-500/15"
+                  leftIcon={<XCircle className="w-4 h-4" />}
+                >
+                  {lang === "id" ? "Batal" : "Cancel"}
+                </Button>
+              </>
             ) : !hasResult ? (
               <ShimmerButton
                 className="w-full sm:flex-1 h-11"
@@ -540,9 +757,9 @@ export default function UpscalePage() {
                 }
               >
                 {isDownloaded
-                  ? (lang === "id"
-                      ? `Tersimpan! Unduh Ulang (${resultMeta.sizeMb} MB)`
-                      : `Saved! Download Again (${resultMeta.sizeMb} MB)`)
+                  ? lang === "id"
+                    ? `Tersimpan! Unduh Ulang (${resultMeta.sizeMb} MB)`
+                    : `Saved! Download Again (${resultMeta.sizeMb} MB)`
                   : `${t.tools.upscale.btnDownload} (${resultMeta.sizeMb} MB)`}
               </Button>
             )}

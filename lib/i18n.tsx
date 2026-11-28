@@ -150,9 +150,9 @@ export interface Translations {
       scale2x: string;
       scale4x: string;
       models: {
-        ultrasharp: { name: string; badge: string; tagline: string; desc: string };
-        digitalArt: { name: string; badge: string; tagline: string; desc: string };
-        remacri: { name: string; badge: string; tagline: string; desc: string };
+        general: { name: string; badge: string; tagline: string; desc: string };
+        anime6b: { name: string; badge: string; tagline: string; desc: string };
+        compact: { name: string; badge: string; tagline: string; desc: string };
       };
       inputLabel: string;
       resultLabel: string;
@@ -389,23 +389,23 @@ export const translations: Record<Language, Translations> = {
         scale2x: "2x HD",
         scale4x: "4x Ultra HD",
         models: {
-          ultrasharp: {
-            name: "UltraSharp",
-            badge: "Popular",
-            tagline: "General Photos & Landscapes",
-            desc: "Sharpens micro-textures, nature, and real-world architecture.",
+          general: {
+            name: "General x4v3",
+            badge: "4.6 MB • Photo",
+            tagline: "Real-World Photos & Landscapes",
+            desc: "Real-ESRGAN General x4v3 for natural textures, portraits, and architecture.",
           },
-          digitalArt: {
-            name: "Digital Art",
-            badge: "2D / Art",
+          anime6b: {
+            name: "Anime 6B",
+            badge: "17.1 MB • 2D",
             tagline: "Anime & Digital Illustrations",
-            desc: "Smooths vector line art and suppresses digital noise artifacts.",
+            desc: "Real-ESRGAN Anime 6B (RRDBNet) for crisp line art and 2D illustrations.",
           },
-          remacri: {
-            name: "ReMacri",
-            badge: "Portrait",
-            tagline: "Faces & Portrait Photography",
-            desc: "Restores facial details, natural skin tones, and vintage photos.",
+          compact: {
+            name: "Compact Fast v3",
+            badge: "2.4 MB • Fast",
+            tagline: "Fast Anime, Video & Low-RAM",
+            desc: "Real-ESRGAN AnimeVideo v3 for ultra-fast inference and low-memory devices.",
           },
         },
         inputLabel: "Input:",
@@ -641,23 +641,23 @@ export const translations: Record<Language, Translations> = {
         scale2x: "2x HD",
         scale4x: "4x Ultra HD",
         models: {
-          ultrasharp: {
-            name: "UltraSharp",
-            badge: "Populer",
-            tagline: "Foto Umum & Lanskap",
-            desc: "Mempertajam detail tekstur mikro, alam, & arsitektur nyata.",
+          general: {
+            name: "General x4v3",
+            badge: "4.6 MB • Foto",
+            tagline: "Foto Umum, Potret & Lanskap",
+            desc: "Real-ESRGAN General x4v3 untuk tekstur alami, potret, dan arsitektur.",
           },
-          digitalArt: {
-            name: "Digital Art",
-            badge: "2D / Art",
-            tagline: "Anime & Ilustrasi",
-            desc: "Menghaluskan garis tepi (clean line art) tanpa artefak noise.",
+          anime6b: {
+            name: "Anime 6B",
+            badge: "17.1 MB • 2D",
+            tagline: "Anime & Ilustrasi Digital",
+            desc: "Real-ESRGAN Anime 6B (RRDBNet) untuk garis tepi 2D yang tajam.",
           },
-          remacri: {
-            name: "ReMacri",
-            badge: "Portrait",
-            tagline: "Wajah & Potret",
-            desc: "Restorasi wajah manusia, kulit alami, & foto lama.",
+          compact: {
+            name: "Compact Fast v3",
+            badge: "2.4 MB • Cepat",
+            tagline: "Anime Cepat, Video & RAM Rendah",
+            desc: "Real-ESRGAN AnimeVideo v3 untuk proses super cepat dan perangkat RAM terbatas.",
           },
         },
         inputLabel: "Input:",

@@ -1,7 +1,8 @@
 // Grainox Lightweight Service Worker for PWA Offline & Installability
-const CACHE_NAME = "grainox-cache-v1";
+const CACHE_NAME = "grainox-cache-v2";
 const STATIC_ASSETS = [
   "/",
+  "/tools/photo-studio",
   "/tools/upscale",
   "/tools/downloader",
   "/tools/converter",

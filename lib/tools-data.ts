@@ -11,6 +11,16 @@
 
 export const TOOLS_DATA: ToolItem[] = [
   {
+    id: "photo-studio",
+    name: "AI Photo Studio",
+    description: "Non-destructive AI photo studio with templates, localized region masks, color grading, and prompt editing.",
+    path: "/tools/photo-studio",
+    category: "ai",
+    icon: "Wand2",
+    badge: "Studio",
+    keywords: ["photo studio", "color grading", "portrait", "night", "denoise", "enhance", "templates"],
+  },
+  {
     id: "upscale",
     name: "AI Image Upscaler",
     description: "Jernihkan foto anime & foto buram dengan Real-ESRGAN on-device hingga 4x.",
